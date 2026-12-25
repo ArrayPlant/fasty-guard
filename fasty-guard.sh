@@ -1,6 +1,6 @@
 #!/bin/bash
-# Fasty Guard 2.1.0 | Dedicated Remnawave exit VPS, Docker network=host.
-# Run: sudo bash fasty-guard.sh setup   (always starts in observe mode)
+# Fasty Guard 2.2.0 | Dedicated Remnawave exit VPS, Docker network=host.
+# Run: sudo bash fasty-guard.sh setup   (new install starts in observe)
 # Offline installation. Network access only for explicit update. New table only. All host apps using the selected uplinks.
 set -Eeuo pipefail
 export LC_ALL=C PATH=/usr/sbin:/usr/bin:/sbin:/bin
@@ -42,12 +42,23 @@ inventory(){
   fi
 }
 # Interactive control and read-only reports. No terminal libraries required.
-VERSION=2.1.0
+VERSION=2.2.0
 REPO=ArrayPlant/fasty-guard
+stable=6614ec95a083a8c3c402703b707632e8d21451a078302d2844a852909834a7eb
 baseline=5f9d7925392c206bba5825e3ccf2979ae5fb77cc8cf3747ffa6c909325c0404a
 self=$(readlink -f -- "$0")
-names=(tcp_handshake utp_data dht_query udp_tracker http_tracker smtp25 utp_syn_candidate)
-titles=('TCP handshake' 'µTP data' 'DHT' 'UDP tracker' 'HTTP tracker' 'SMTP / 25' 'µTP SYN ?')
+base_names=(tcp_handshake utp_data dht_query udp_tracker http_tracker smtp25 utp_syn_candidate)
+extra_names=(udp_announce utp_sack http_extra utp_flow)
+names=("${base_names[@]}")
+is_drop(){
+  case "$active:$1" in
+    observe:*|audit:udp_announce|audit:utp_sack|audit:http_extra|audit:utp_flow) return 1 ;;
+    strong:*) return 0 ;;
+    *:utp_syn_candidate) return 1 ;;
+    *) return 0 ;;
+  esac
+}
+titles=('TCP handshake' 'µTP data' 'DHT' 'UDP tracker' 'HTTP tracker' 'SMTP / 25' 'µTP SYN ?' 'UDP announce' 'uTP SACK+' 'HTTP extra' 'uTP flow')
 C= G= R= D= W= Y= Z=
 if [[ -t 1 && ${TERM:-dumb} != dumb && ! -v NO_COLOR ]]; then
   C=$'\e[1;36m'; G=$'\e[1;32m'; R=$'\e[1;31m'; D=$'\e[90m'
@@ -80,10 +91,15 @@ howto(){
  sudo fasty-guard                 меню в интерактивном терминале
  sudo fasty-guard status          режим и накопленные счётчики
  sudo fasty-guard monitor [1-60]  мониторинг, интервал в секундах
+ sudo fasty-guard rollback        вернуть программу 2.1 после обновления в BLOCK
+ sudo fasty-guard risks           сводка ожидающих TCP-подключений без адресов
  sudo fasty-guard doctor          проверка ноды и активных правил
  sudo fasty-guard json            снимок для обработки скриптами
  sudo fasty-guard logs            журнал службы
  sudo fasty-guard check           проверка правил без применения
+ sudo fasty-guard trial audit     из block, 10 мин подсчёта новых правил
+ sudo fasty-guard trial plus      из block, 10 мин фильтрации новых правил
+ sudo fasty-guard plus            BLOCK + расширения, без эвристики SYN
  sudo fasty-guard trial [strong]  пробный режим на 10 минут
  sudo fasty-guard observe         только наблюдение
  sudo fasty-guard block           сигнатуры и исходящий TCP/25
@@ -99,7 +115,7 @@ declare -A pkts=() octets=() prev=()
 prior_time=0
 readstate(){
   local snap name p b dev dir count val
-  snap=$(nft list table inet "$tab" 2>/dev/null) || return 1
+  snap=$(nft -t list table inet "$tab" 2>/dev/null) || return 1
   [[ $snap == *"chain fasty_output_v2 {"* ]] || return 1
   now=$(date +%s)
   active=missing; rx=0; tx=0; total=0; dropped=0; sizebytes=0; seconds_left=0
@@ -107,7 +123,7 @@ readstate(){
   while read -r name p b; do
     case "$name" in
       mode) active=$p ;;
-      tcp_handshake|utp_data|dht_query|udp_tracker|http_tracker|smtp25|utp_syn_candidate)
+      tcp_handshake|utp_data|dht_query|udp_tracker|http_tracker|smtp25|utp_syn_candidate|udp_announce|utp_sack|http_extra|utp_flow)
         [[ $p =~ ^[0-9]+$ && $b =~ ^[0-9]+$ ]] || return 1
         pkts[$name]=$p; octets[$name]=$b ;;
     esac
@@ -115,9 +131,13 @@ readstate(){
     $1=="counter" && $3=="{" {name=$2;next}
     $1=="packets" && name!="" {print name,$2,$4;name=""}
     /goto mode_/ {for(i=1;i<=NF;i++) if($i=="goto"){sub(/^mode_/,"",$(i+1));print "mode",$(i+1)}}' <<<"$snap")
-  [[ $active =~ ^(observe|block|strong)$ && ${#pkts[@]} == 7 ]] || return 1
+  [[ $active =~ ^(observe|block|strong|audit|plus)$ ]] || return 1
+  names=("${base_names[@]}")
+  if [[ $active == audit || $active == plus ]]; then names+=("${extra_names[@]}"); fi
+  [[ ${#pkts[@]} == ${#names[@]} ]] || return 1
+  for name in "${names[@]}"; do [[ -n ${pkts[$name]+x} ]] || return 1; done
   saved=$(get_value "$root/mode")
-  [[ $saved =~ ^(observe|block|strong)$ ]] || return 1
+  [[ $saved =~ ^(observe|block|strong|plus)$ ]] || return 1
   ports=()
   mapfile -t ports <"$root/devices" || return 1
   ((${#ports[@]})) || return 1
@@ -133,7 +153,7 @@ readstate(){
   for name in "${names[@]}"; do
     count=${pkts[$name]}
     total=$((total+count)); sizebytes=$((sizebytes+octets[$name]))
-    if [[ $active == strong || ($active == block && $name != utp_syn_candidate) ]]; then
+    if is_drop "$name"; then
       dropped=$((dropped+count))
     fi
   done
@@ -206,7 +226,7 @@ dashboard(){
   fi
   for i in "${!names[@]}"; do
     n=${names[i]}; label=${titles[i]}
-    if [[ $active == observe || ($n == utp_syn_candidate && $active == block) ]]; then
+    if ! is_drop "$n"; then
       colour=$C; op=COUNT
     else
       colour=$Y; op=DROP
@@ -261,6 +281,25 @@ monitor(){
     fi
   done
 }
+risks(){
+  local counts
+  command -v ss >/dev/null || die 'Missing ss (iproute2).'
+  counts=$(ss -Hnt state syn-sent | awk '
+    {p=$NF; sub(/^.*:/,"",p); if(p!~/^[0-9]+$/)next
+     all++; if(p==25) mail++; if(p==445 || p==139) smb++
+     if(p==23 || p==22 || p==3389) admin++
+     if(p==465 || p==587) submit++
+     ports[p]=1}
+    END{for(p in ports)cnt++
+      printf " TCP SYN-SENT    %d    Разных портов    %d\n",all,cnt
+      printf " SMTP 25         %d    Почта 465/587    %d\n",mail,submit
+      printf " SMB 139/445     %d    SSH/Telnet/RDP   %d\n",smb,admin}') || die 'Cannot read TCP statistics.'
+  size; headbar 'TCP'
+  printf '%s\n' "$counts"
+  echo ' Снимок ожидающих соединений всего хоста.'
+  echo ' Повторы и недоступные узлы тоже дают значения.'
+  echo ' Цифры не доказывают спам или сканирование.'
+}
 doctor(){
   size; headbar 'ПРОВЕРКА'
   local bad=0 real old
@@ -272,7 +311,7 @@ doctor(){
     echo " ${G}OK${Z}  systemd · активен, автозапуск включён"
   else echo " ${R}!!${Z}  Проверьте $unit"; bad=1; fi
   if readstate; then
-    echo " ${G}OK${Z}  nftables · $active · 7 счётчиков"
+    echo " ${G}OK${Z}  nftables · $active · ${#names[@]} счётчиков"
     if ((trial_now)); then
       if systemctl is-active --quiet "fasty-guard-$(cat "$tokenfile").timer"; then
         echo " ${G}OK${Z}  Таймер отката · ~$seconds_left с"
@@ -311,17 +350,26 @@ menu(){
     else
       printf ' 1 Мониторинг   2 Проба 10 мин\n 3 Блокировка   4 Наблюдение\n 5 Тест strong  6 Strong\n D Проверка     L Журнал\n H Помощь       X Удаление\n Q Выход\n'
     fi
+    if ((width>=56)); then
+      printf ' %sA%s Аудит 10 мин  %sP%s Тест PLUS 10 мин  %s7%s Сохранить PLUS   R TCP\n' "$C" "$Z" "$C" "$Z" "$C" "$Z"
+    else
+      printf ' A Аудит 10 мин P Тест PLUS\n 7 Сохранить PLUS   R TCP\n'
+    fi
     printf ' %s›%s ' "$C" "$Z"
     read -rsn1 k || return 0
     printf '\n\e[?25h'
     case "$k" in
       q|Q) return 0 ;;
       1) (monitor 2) || :; printf '\e[?1049h\e[?25l'; continue ;;
+      r|R) "$ctl" risks || : ;;
       d|D) "$ctl" doctor || : ;;
       l|L) "$ctl" logs || : ;;
       h|H) "$ctl" help ;;
-      2|3|4|5|6|x|X)
+      2|3|4|5|6|7|a|A|p|P|x|X)
         case "$k" in
+          a|A) cmd=(trial audit); msg='Из BLOCK на 10 мин. Новые совпадения только считаем.'; label=trial ;;
+          p|P) cmd=(trial plus); msg='Из BLOCK на 10 мин. Новые совпадения блокируем.'; label=trial ;;
+          7) cmd=(plus); msg='Сохранить PLUS с блокировкой TCP/25 и новых совпадений?'; label=plus ;;
           2) cmd=(trial); msg='Проба на 10 мин. Сигнатуры и TCP/25 для всего VPS.'; label=trial ;;
           3) cmd=(block); msg='Постоянно блокировать сигнатуры и TCP/25 на всём VPS?'; label=block ;;
           4) cmd=(observe); msg='Отключить блокировку Guard 2 и оставить подсчёт?'; label=observe ;;
@@ -358,27 +406,48 @@ deploy(){
     new=$(digest "$self")
     if [[ $current == "$new" ]]; then
       echo "Уже установлена версия $VERSION. Правила не изменены."
-    elif [[ $current == "$baseline" ]]; then
+    elif [[ $current == "$baseline" || $current == "$stable" ]]; then
       [[ ! -e $tokenfile ]] || die 'Wait for trial to finish.'
       [[ -f $unitfile ]] && grep -Fqx "ExecStart=$ctl load" "$unitfile" || die 'Unexpected service file.'
       "$BASH" "$self" check
       "$BASH" "$self" doctor
       exec 9>/run/fasty-guard-v2.lock
       flock -w 10 9 || die 'Busy.'
-      [[ ! -e $tokenfile && $(digest "$ctl") == "$baseline" ]] || die 'State changed. Retry later.'
+      [[ ! -e $tokenfile && $(digest "$ctl") == "$current" ]] || die 'State changed. Retry later.'
       tmp=$(mktemp /usr/local/sbin/.fasty-guard.XXXXXXXX)
       install -m 0750 "$self" "$tmp"
       [[ $(digest "$tmp") == "$new" ]] || die 'Copy failed.'
+      if [[ $current == "$stable" ]]; then
+        [[ ! -e $root/previous && ! -L $root/previous ]] || die 'Backup exists.'
+        install -m 0700 "$ctl" "$root/previous"
+        [[ $(digest "$root/previous") == "$stable" ]] || die 'Backup failed.'
+      fi
       mv -fT "$tmp" "$ctl"
       tmp=
       exec 9>&-
-      echo "Обновление 2.0 → $VERSION. Режим и счётчики сохранены."
+      echo "Обновление → $VERSION. Режим и счётчики сохранены."
     else
       die 'Unknown or modified version. No changes.'
     fi
     exec 8>&-
   fi
   if tty_ok; then exec "$ctl" menu; else "$ctl" status; fi
+}
+revert_controller(){
+  exec 8>/run/fasty-guard-v2.install.lock
+  flock -n 8 || die 'Busy.'
+  exec 9>/run/fasty-guard-v2.lock
+  flock -w 10 9 || die 'Busy.'
+  [[ $self == "$ctl" && -f $root/previous && ! -L $root/previous && $(digest "$root/previous") == "$stable" ]] || die 'Verified 2.1.0 backup not found.'
+  [[ ! -e $tokenfile ]] && readstate && [[ $active == block && $saved == block ]] || die 'First run sudo fasty-guard block.'
+  tmp=$(mktemp /usr/local/sbin/.fasty-guard.XXXXXXXX)
+  install -m 0750 "$root/previous" "$tmp"
+  [[ $(digest "$tmp") == "$stable" ]] || die 'Copy failed.'
+  "$BASH" -n "$tmp"
+  mv -fT "$tmp" "$ctl"
+  tmp=
+  rm -f "$root/previous"
+  "$ctl" version
 }
 upgrade(){
   local hash=${1:-}
@@ -407,6 +476,8 @@ case "$action" in
     readstate || die 'Cannot read active Fasty Guard rules. Run sudo fasty-guard doctor.'
     if [[ $action == json ]]; then asjson; else dashboard STATUS; fi
     exit 0 ;;
+  risks) risks; exit 0 ;;
+  rollback) revert_controller; exit 0 ;;
   logs) exec journalctl -u "$unit" -n 25 --no-pager -o short-iso ;;
   doctor) doctor; exit $? ;;
   update) upgrade "${2:-}"; exit 0 ;;
@@ -479,6 +550,7 @@ if [[ $action == remove ]]; then
   [[ -f $unitfile ]] && grep -Fqx "ExecStart=$ctl load" "$unitfile" || die 'Unexpected service file.'
   systemctl disable --now "$unit"
   "$ctl" unload
+  if [[ -f $root/previous && ! -L $root/previous && $(digest "$root/previous") == "$stable" ]]; then rm -f "$root/previous"; fi
   rm -f "$root"/{mode,devices,mode.new} "$unitfile" "$ctl"
   rmdir "$root"
   systemctl daemon-reload
@@ -508,25 +580,40 @@ devices=$(cat "$root/devices")
 mapfile -t uplinks <<<"$devices"
 for dev in "${uplinks[@]}"; do safe_device "$dev" || die 'Invalid saved interface.'; done
 persistent=$(cat "$root/mode")
-case "$persistent" in observe|block|strong) ;; *) die 'Invalid saved mode.';; esac
+case "$persistent" in observe|block|strong|plus) ;; *) die 'Invalid saved mode.';; esac
 check_uplinks(){
   local current
   current=$(discover) || { echo 'No main default route.' >&2; return 1; }
   [[ $devices == "$current" ]] || { echo "WARNING: default routes changed. Current: $current. Recheck installation." >&2; return 1; }
 }
 case "$action" in
-  load|check) mode=$persistent ;;
+  load) mode=$persistent ;;
+  check)
+    mode=$persistent
+    if [[ -s $tokenfile ]]; then
+      readstate || die 'Cannot verify active trial.'
+      mode=$active
+    fi ;;
   restore)
     [[ -s $tokenfile && $(cat "$tokenfile") == "${2:-}" ]] || exit 0
     mode=$persistent ;;
-  observe|block|strong|trial)
+  observe|block|strong|plus|trial)
     systemctl is-active --quiet "$unit" || die 'Service inactive.'
     mode=$action
     if [[ $action == trial ]]; then
       mode=${2:-block}
-      [[ $mode == block || $mode == strong ]] || die 'trial [block|strong]'
+      [[ $mode =~ ^(block|strong|audit|plus)$ ]] || die 'trial [block|strong|audit|plus]'
       [[ ! -e $tokenfile ]] || die 'Trial already active.'
       [[ $mode != "$persistent" ]] || die 'Already active.'
+    fi
+    if [[ $mode == audit || $mode == plus ]]; then
+      [[ $persistent == block || ( $persistent == plus && $action == plus ) ]] || die 'Set permanent BLOCK first.'
+      if [[ $action == plus && $persistent != plus ]]; then
+        readstate && [[ $active == plus && $trial_now == 1 && $seconds_left -gt 0 ]] || die 'First run sudo fasty-guard trial plus.'
+      fi
+      if [[ $action == trial ]]; then
+        readstate && [[ $active == block ]] || die 'Need active BLOCK.'
+      fi
     fi
     if [[ $mode != observe ]]; then verify_node; check_uplinks || die 'Check interfaces.'; fi
     ;;
@@ -546,12 +633,20 @@ handshake(){
   printf '@th,%d,128 0x13426974546f7272656e742070726f74 @th,%d,32 0x6f636f6c' "$at" "$((at+128))"
 }
 build(){
-  local dev w pos rest pre
+  local dev w pos rest pre slot next extra=
+  case "$mode" in audit) extra=return ;; plus) extra=drop ;; esac
   if ((have)); then echo "delete table inet $tab"; fi
   echo "create table inet $tab"
   for n in smtp25 dht_query udp_tracker utp_data utp_syn_candidate tcp_handshake http_tracker; do
     echo "add counter inet $tab $n"
   done
+  if [[ -n $extra ]]; then
+    # Four small in-kernel sets. Only transient conntrack IDs, no endpoint lists or packet logs.
+    for slot in 0 1 2 3; do
+      echo "add set inet $tab syn_$slot { typeof ct id; flags dynamic,timeout; timeout 2m; size 4096; }"
+    done
+    for n in "${extra_names[@]}"; do echo "add counter inet $tab $n"; done
+  fi
   echo "add chain inet $tab fasty_output_v2 { type filter hook output priority 9; policy accept; }"
   chain "mode_$mode"
   chain tcp_scan
@@ -573,6 +668,34 @@ build(){
   for w in 4 8; do
     rule udp_scan "udp length >= $((50+w)) @th,64,16 0x0101 @th,224,16 $w $(handshake $((240+w*8))) counter name utp_data $verdict"
   done
+  if [[ -n $extra ]]; then
+    # BEP 15 UDP announce: action 1, event 0..3, port, BEP 20 client prefix and delimiter.
+    # Check only the fixed fields. Do not retain client, IP, peer ID or hash.
+    chain udp_announce_check
+    rule udp_scan "udp length >= 106 @th,128,32 1 @th,704,32 <= 3 @th,832,16 != 0 @th,408,8 0x2d jump udp_announce_check"
+    for pre in 2d7142 2d5452 2d5554 2d4c54 2d6c74 2d4445 2d415a; do
+      rule udp_announce_check "@th,352,24 0x$pre counter name udp_announce $extra"
+    done
+    # Single SACK, last extension. Still require the complete 20-byte protocol marker.
+    chain sack_check
+    rule udp_scan "udp length >= 62 @th,64,16 0x0101 @th,224,8 0 goto sack_check"
+    for w in 12 16 20 24 28 32; do
+      rule sack_check "udp length >= $((50+w)) @th,232,8 $w $(handshake $((240+w*8))) counter name utp_sack $extra"
+    done
+  fi
+  if [[ -n $extra ]]; then
+    # BEP 29 heuristic. The first DATA must use the next connection ID (low 2 bits).
+    # Require a reply, nonzero timing and ACK, same conntrack entry and a previous SYN.
+    chain remember_syn
+    chain follow_data
+    rule udp_scan "udp length 28 udp dport != 53 udp dport != 5353 @th,64,16 0x4100 @th,128,32 0 @th,208,16 0 jump remember_syn"
+    rule udp_scan "udp length >= 48 @th,64,16 0x0100 ct status seen-reply @th,128,32 != 0 @th,208,16 != 0 goto follow_data"
+    for slot in 0 1 2 3; do
+      next=$(((slot+1)%4))
+      rule remember_syn "@th,80,16 & 3 == $slot add @syn_$slot { ct id } return"
+      rule follow_data "@th,80,16 & 3 == $next ct id @syn_$slot update @syn_$slot { ct id } counter name utp_flow $extra"
+    done
+  fi
   # Candidate SYN is weaker evidence: observation only unless strong is explicitly selected.
   rule udp_scan "udp length 28 udp dport != 53 udp dport != 5353 @th,64,16 0x4100 @th,128,32 0 @th,208,16 0 counter name utp_syn_candidate $synverdict"
   # Direct header-length dispatch (5.15 compatible); exact prefix only, never reassemble streams.
@@ -581,9 +704,18 @@ build(){
     chain "tcp_$w"
     rule tcp_scan "tcp doff $w goto tcp_$w"
     rule "tcp_$w" "$(handshake "$pos") counter name tcp_handshake $verdict"
+    if [[ -n $extra ]]; then
+      # In the extended modes only GET requests need the tracker path checks.
+      rule "tcp_$w" "@th,$pos,32 != 0x47455420 return"
+    fi
     pre="@th,$pos,128 0x474554202f616e6e6f756e63653f696e"
     rule "tcp_$w" "$pre @th,$rest,64 0x666f5f686173683d counter name http_tracker $verdict"
     rule "tcp_$w" "@th,$pos,128 0x474554202f7363726170653f696e666f @th,$rest,48 0x5f686173683d counter name http_tracker $verdict"
+    if [[ -n $extra ]]; then
+      rule "tcp_$w" "@th,$pos,128 0x474554202f616e6e6f756e63652e7068 @th,$rest,96 0x703f696e666f5f686173683d counter name http_extra $extra"
+      rule "tcp_$w" "@th,$pos,128 0x474554202f7363726170652e7068703f @th,$rest,80 0x696e666f5f686173683d counter name http_extra $extra"
+      rule "tcp_$w" "@th,$pos,128 0x474554202f747261636b65722f616e6e @th,$rest,128 0x6f756e63653f696e666f5f686173683d counter name http_extra $extra"
+    fi
   done
 }
 build > "$tmp"
@@ -596,7 +728,7 @@ if [[ $action == trial ]]; then
     "$ctl" restore "$token"
   printf '%s\n' "$token" > "$tokenfile"
 fi
-if [[ $action == block || $action == observe || $action == strong ]]; then
+if [[ $action == block || $action == observe || $action == strong || $action == plus ]]; then
   printf '%s\n' "$mode" > "$root/mode.new"
 fi
 if ! nft -f "$tmp"; then
@@ -604,9 +736,13 @@ if ! nft -f "$tmp"; then
   die 'Transaction failed. Check status.'
 fi
 if [[ $action == trial ]]; then
-  echo "Trial: $mode for 600 seconds. To keep it: sudo fasty-guard $mode"
+  if [[ $mode == audit ]]; then
+    echo "Audit 600s. BLOCK remains active. Save status before the timer resets counters."
+  else
+    echo "Trial: $mode for 600 seconds. To keep it: sudo fasty-guard $mode"
+  fi
 else
-  if [[ $action == block || $action == observe || $action == strong ]]; then
+  if [[ $action == block || $action == observe || $action == strong || $action == plus ]]; then
     mv -f "$root/mode.new" "$root/mode"
   fi
   clear_trial
