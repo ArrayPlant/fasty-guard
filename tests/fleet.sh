@@ -6,8 +6,10 @@ ssh() {
   [[ $1 == -nT && $3 == BatchMode=yes && $5 == StrictHostKeyChecking=yes ]] || return 5
   dst=${12}
   case "$dst" in
-    current) echo "OK  test  MAX  persistent=max  trial=0  counters=20  core=rw-core  version=2.4.0" ;;
-    alpha|root@beta) echo "OK  $dst  MAX  persistent=max  trial=0  counters=16  core=rw-core  version=2.3.0" ;;
+    current) echo "OK  test  MAX  persistent=max  trial=0  counters=24  filter=standalone  tls=off  version=2.5.0" ;;
+    alpha|root@beta) echo "OK  server-2  MAX  persistent=max  trial=0  counters=16  core=rw-core  version=2.3.0" ;;
+    tls) echo "OK  test  MAX  persistent=max  trial=0  counters=25  filter=standalone  tls=on  version=2.5.0" ;;
+    extra) echo "OK  test  MAX  persistent=max  trial=0  counters=25  filter=standalone  tls=on  version=2.5.0"; echo 'FAIL' ;;
     fail) echo 'not installed'; return 1 ;;
     *) echo "unexpected" ;;
   esac
@@ -21,4 +23,9 @@ if bash ./fasty-guard.sh fleet; then exit 8; fi
 if bash ./fasty-guard.sh fleet max good 'foo;bad'; then exit 9; fi
 bash ./fasty-guard.sh fleet current current |grep -Fx "Checked 1   OK 1   Failed 0"
 if bash ./fasty-guard.sh fleet current alpha; then exit 10; fi
+bash ./fasty-guard.sh fleet current tls current |grep -Fx "Checked 2   OK 2   Failed 0"
+bash ./fasty-guard.sh fleet tls tls |grep -Fx "Checked 1   OK 1   Failed 0"
+if bash ./fasty-guard.sh fleet current extra; then exit 11; fi
+if bash ./fasty-guard.sh fleet tls current; then exit 12; fi
+if bash ./fasty-guard.sh fleet plus tls; then exit 13; fi
 echo PASS-FLEET

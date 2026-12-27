@@ -109,6 +109,59 @@ int main(int argc,char **argv){
   test(f,SOCK_DGRAM,"BEP20",announce,sizeof announce,ismax);
   announce[40]=0;
   test(f,SOCK_DGRAM,"wrong version",announce,sizeof announce,0);
+  const char *methods[]={"9:get_peers","9:find_node","13:announce_peer","17:sample_infohashes","4:ping"};
+  for(int n=1;n<=8;n++)for(int k=0;k<5;k++)for(int order=0;order<4;order++){
+    char msg[256],tid[24],head[120];
+    snprintf(tid,sizeof tid,"1:t%d:%.*s",n,n,"abcdefgh");
+    const char *m=methods[k];
+    if(order==0)snprintf(head,sizeof head,"d1:q%s%s",m,tid);
+    if(order==1)snprintf(head,sizeof head,"d1:q%s%s1:y1:q",m,tid);
+    if(order==2)snprintf(head,sizeof head,"d1:y1:q1:q%s%s",m,tid);
+    if(order==3)snprintf(head,sizeof head,"d1:y1:q%s1:q%s",tid,m);
+    snprintf(msg,sizeof msg,"%s1:ad2:id20:123456789012345678909:info_hash20:12345678901234567890ee",head);
+    test(f,SOCK_DGRAM,"ordered DHT",msg,strlen(msg),ismax);
+    *strstr(msg,"id20")='z';
+    test(f,SOCK_DGRAM,"ordered DHT near miss",msg,strlen(msg),0);
+  }
+  char versioned[]="d1:v4:DE001:ad2:id20:12345678901234567890e1:q4:ping1:t2:ab1:y1:qe";
+  test(f,SOCK_DGRAM,"versioned DHT",versioned,strlen(versioned),ismax);
+  for(int n=132;n<=208;n+=4){
+    char frame[320]={1,1};frame[21]=(char)n;
+    memcpy(frame+22+n,h,68);
+    test(f,SOCK_DGRAM,"long SACK",frame,n+90,ismax);
+    frame[41+n]^=1;
+    test(f,SOCK_DGRAM,"long SACK wrong",frame,n+90,0);
+  }
+  for(int n=0;n<=32;n+=4)for(int rev=0;rev<(n?2:1);rev++){
+    char frame[180]={1,2};
+    int pos=30;
+    frame[21]=8;
+    if(n){
+      if(rev){frame[1]=1;frame[20]=2;frame[21]=n;frame[23+n]=8;}
+      else {frame[20]=1;frame[31]=n;}
+      pos=32+n;
+    }
+    memcpy(frame+pos,h,68);
+    test(f,SOCK_DGRAM,"linked uTP",frame,pos+68,ismax);
+    frame[pos+19]^=1;
+    test(f,SOCK_DGRAM,"linked uTP near miss",frame,pos+68,0);
+  }
+  const char *clients[]={"M4-1-0--","exbc0350","FUTB1234","AZ2500BT"};
+  for(int k=0;k<4;k++){
+    memcpy(announce+36,clients[k],8);
+    test(f,SOCK_DGRAM,"alternate announce",announce,sizeof announce,ismax);
+    announce[97]=0;
+    test(f,SOCK_DGRAM,"invalid port",announce,sizeof announce,0);
+    announce[97]=1;
+  }
+  const char *query[]={"peer_id=01234567890123456789","key=01234567"};
+  const char *target[]={"/announce","/announce.php","/tracker/announce"};
+  for(int k=0;k<2;k++)for(int j=0;j<3;j++){
+    char msg[256]; snprintf(msg,sizeof msg,"GET %s?%s&info_hash=demo HTTP/1.1\r\n\r\n",target[j],query[k]);
+    test(f,SOCK_STREAM,"alternate query",msg,strlen(msg),ismax);
+    *strstr(msg,"info_hash")='z';
+    test(f,SOCK_STREAM,"alternate query near miss",msg,strlen(msg),0);
+  }
   char dns[]="\x41\x00\x01\x00\x00\x01\x00\x00\x00\x00\x00\x00\x01""a\x03""org\x00\x00\x01\x00\x01";
   char stun[20]={0,1,0,0,0x21,0x12,(char)0xa4,0x42};
   char tls[64]={0x16,3,1,0,59,1};char quic[1250]={(char)0xc1,0,0,0,1,8};

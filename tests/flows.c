@@ -23,7 +23,7 @@ static void check(int fam,int sack,unsigned id,unsigned flip,int mode){
  ok(send(c,syn,20,0));ok(recvfrom(srv,msg,sizeof msg,0,(void*)&back,&sl));
  msg[0]=0x21;msg[19]=77;
  ok(sendto(srv,msg,20,0,(void*)&back,sl));ok(recv(c,msg,sizeof msg,0));
- msg[0]=0x01;msg[1]=sack;unsigned newid=((id+1)^flip)&65535;msg[2]=newid>>8;msg[3]=newid&255;msg[9]=2;msg[17]=78;msg[19]=5;msg[21]=12;
+ msg[0]=0x01;msg[1]=sack?1:0;unsigned newid=((id+1)^flip)&65535;msg[2]=newid>>8;msg[3]=newid&255;msg[9]=2;msg[17]=78;msg[19]=5;msg[21]=sack==2?4:12;
  int n=send(c,msg,sizeof msg,0);
  if(n<0 && errno!=EPERM){perror("send");exit(2);}
  struct pollfd p={.fd=srv,.events=POLLIN};int r=poll(&p,1,n<0?0:50);ok(r);
@@ -33,7 +33,7 @@ static void check(int fam,int sack,unsigned id,unsigned flip,int mode){
 }
 int main(int argc,char **argv){
  if(argc!=2)return 2;
- for(int f=0;f<=1;f++)for(int s=0;s<=1;s++){
+ for(int f=0;f<=1;f++)for(int s=0;s<=2;s++){
    for(unsigned int bit=0;bit<16;bit++){
       unsigned id=(1u<<bit)-1;
       check(f?AF_INET6:AF_INET,s,id,0,atoi(argv[1]));

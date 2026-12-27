@@ -1,6 +1,7 @@
 """No root or network needed. Execute from the repository with python3 tests/static.py."""
 import hashlib
 import json
+import re
 from pathlib import Path
 import subprocess
 import unittest
@@ -25,7 +26,7 @@ class Controller(unittest.TestCase):
         digest = hashlib.sha256(SCRIPT.read_bytes()).hexdigest()
         self.assertEqual((ROOT/'SHA256SUMS').read_text(), digest+'  fasty-guard.sh\n')
         self.assertIn(digest, (ROOT/'README.md').read_text())
-        self.assertEqual(guard('version').strip(), 'Fasty Guard 2.4.0')
+        self.assertEqual(guard('version').strip(), 'Fasty Guard 2.5.0')
 
     def test_render(self):
         rules = guard('render-max', 'ens3')
@@ -34,11 +35,11 @@ class Controller(unittest.TestCase):
             self.assertTrue(line.startswith(('create table inet fasty_guard_v2',
                 'add counter inet fasty_guard_v2 ', 'add rule inet fasty_guard_v2 ',
                 'add chain inet fasty_guard_v2 ', 'add set inet fasty_guard_v2 ')), line)
-        self.assertEqual(rules.count('add counter inet'), 20)
+        self.assertEqual(rules.count('add counter inet'), 24)
         self.assertEqual(rules.count('counter name dht_alt drop'), 90)
         self.assertEqual(rules.count('type filter hook output priority 9; policy accept;'), 1)
         self.assertEqual(rules.count('type filter hook forward priority 9; policy accept;'), 1)
-        self.assertEqual(rules.count('ct state untracked'), 2)
+        self.assertEqual(rules.count('ct state untracked'), 3)
         self.assertNotIn('hook input', rules)
         self.assertNotIn('flush', rules)
         self.assertNotIn('counter name utp_syn_candidate drop', rules)
@@ -52,6 +53,36 @@ class Controller(unittest.TestCase):
                 self.assertIn(f'ct id != @cid_{i}_{side} return', rules)
         for dev in ['lo', 'docker0', 'br-test', 'wg0', 'x*', 'en;bad', 'en\nother', '']:
             guard('render-max', dev, ok=False)
+
+    def test_standalone(self):
+        src = SCRIPT.read_text()
+        self.assertNotRegex(src, r'\bdocker\s+(inspect|top|exec|ps|restart)\b')
+        self.assertNotIn('remnanode', src.lower())
+        self.assertNotIn('core_running', src)
+        self.assertNotIn('Requires=docker', src)
+        self.assertNotIn('Wants=docker', src)
+        self.assertNotIn('flush ruleset', src)
+        self.assertNotIn('systemctl restart', src)
+
+    def test_trackers(self):
+        standard = guard('render-max', 'ens3')
+        opt_in = guard('render-max', 'ens3', '--tls')
+        self.assertNotIn('tls_tracker', standard)
+        self.assertNotIn('tcp dport 443', standard)
+        self.assertEqual(opt_in.count('add counter inet'), 25)
+        self.assertEqual(opt_in.count('counter name tls_tracker drop'), 736)
+        self.assertEqual(opt_in.count('tcp dport 443'), 2)
+        self.assertNotIn('udp dport 443', opt_in)
+        self.assertNotIn('daddr', opt_in)
+        self.assertNotIn('saddr', opt_in)
+        self.assertNotIn('hook input', opt_in)
+        self.assertEqual(max(map(int, re.findall(r'@th,(\d+),', opt_in)))//8, 254)
+        for key, count in [('utp_ext', 37), ('dht_order', 137),
+                           ('announce_alt', 4), ('http_query', 66)]:
+            self.assertEqual(standard.count('counter name '+key+' drop'), count)
+        guard('render-max', 'ens3', '--anything', ok=False)
+        guard('trackers', 'bad', ok=False)
+        guard('trackers', 'on', 'bad', ok=False)
 
     def test_export(self):
         rules = json.loads(guard('xray-rules', 'LOCAL-IN'))
