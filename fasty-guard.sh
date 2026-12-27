@@ -1,7 +1,8 @@
 #!/bin/bash
-# Fasty Guard 2.2.1 | Dedicated Remnawave exit VPS, Docker network=host.
+# Fasty Guard 2.3.0 | Dedicated Remnawave exit VPS, Docker network=host.
 # Run: sudo bash fasty-guard.sh setup   (new install starts in observe)
 # Explicit permanent activation: sudo bash fasty-guard.sh setup-plus (no trial, includes outbound TCP/25).
+# Opt-in MAX: sudo bash fasty-guard.sh setup-max (also docker0 and br-* to selected uplinks).
 # Offline installation. Network access only for explicit update. New table only. All host apps using the selected uplinks.
 set -Eeuo pipefail
 export LC_ALL=C PATH=/usr/sbin:/usr/bin:/sbin:/bin
@@ -14,6 +15,33 @@ unitfile=/etc/systemd/system/$unit
 tab=fasty_guard_v2
 tokenfile=/run/fasty-guard-v2.trial
 action=${1:-status}
+# Optional read-only check from a trusted SSH client. No discovery, no enrollment.
+# Place before Linux-specific initialization so macOS /bin/bash can use it too.
+if [[ $action == fleet ]]; then
+  shift
+  [[ $# -ge 2 && ( $1 == max || $1 == plus || $1 == any ) ]] || die 'Usage: fleet max|plus|any user@host [alias ...]'
+  profile=$1
+  shift
+  for dest in "$@"; do
+    [[ $dest =~ ^([a-zA-Z0-9._][a-zA-Z0-9._-]*@)?[a-zA-Z0-9:][a-zA-Z0-9_.:-]*$ ]] || die 'Use SSH aliases or user@host.'
+  done
+  remote='sudo -n /usr/local/sbin/fasty-guard verify'
+  if [[ $profile != any ]]; then remote="$remote $profile"; fi
+  failed=0
+  for dest in "$@"; do
+    if report=$(ssh -nT -o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=8 \
+      -o ServerAliveInterval=10 -o ServerAliveCountMax=2 "$dest" "$remote" 2>&1) &&
+      [[ $report == *'OK  '* && $report == *'  trial=0  counters='* && $report == *'  core='* ]]; then
+      printf '%-22s  %s\n' "$dest" "${report##*$'\n'}" | tr -cd '[:print:]\n'
+    else
+      printf '%-22s  FAIL  %s\n' "$dest" "${report:0:300}" | tr -cd '[:print:]\n' >&2
+      failed=$((failed+1))
+    fi
+  done
+  printf 'Checked %d   OK %d   Failed %d\n' "$#" "$(( $# - failed ))" "$failed"
+  ((failed==0)) || exit 1
+  exit 0
+fi
 tmp=
 cleanup(){ if [[ -n $tmp ]]; then rm -f -- "$tmp"; fi; }
 trap cleanup EXIT
@@ -43,7 +71,9 @@ inventory(){
   fi
 }
 # Interactive control and read-only reports. No terminal libraries required.
-VERSION=2.2.1
+VERSION=2.3.0
+v221=7898ef8b0e19672fc13fd11a156ce11f2689745941d57905c3ee99c30c9aa06e
+stamp=/run/fasty-guard-v2.max.sha256
 v220=a8b2e77588a2bc163a6ce6e48327da9f3aa8b2b770d96368e81264f304f4a8a6
 REPO=ArrayPlant/fasty-guard
 stable=6614ec95a083a8c3c402703b707632e8d21451a078302d2844a852909834a7eb
@@ -51,6 +81,7 @@ baseline=5f9d7925392c206bba5825e3ccf2979ae5fb77cc8cf3747ffa6c909325c0404a
 self=$(readlink -f -- "$0")
 base_names=(tcp_handshake utp_data dht_query udp_tracker http_tracker smtp25 utp_syn_candidate)
 extra_names=(udp_announce utp_sack http_extra utp_flow)
+max_names=(smtp25_forward utp_syn_strict dht_alt bt_search http_path)
 names=("${base_names[@]}")
 is_drop(){
   case "$active:$1" in
@@ -60,7 +91,7 @@ is_drop(){
     *) return 0 ;;
   esac
 }
-titles=('TCP handshake' 'µTP data' 'DHT' 'UDP tracker' 'HTTP tracker' 'SMTP / 25' 'µTP SYN ?' 'UDP announce' 'uTP SACK+' 'HTTP extra' 'uTP flow')
+titles=('TCP handshake' 'µTP data' 'DHT' 'UDP tracker' 'HTTP tracker' 'SMTP / 25' 'µTP SYN ?' 'UDP announce' 'uTP SACK+' 'HTTP extra' 'uTP flow' 'SMTP / FWD' 'uTP SYN strict' 'DHT extra' 'BT search' 'HTTP path')
 C= G= R= D= W= Y= Z=
 if [[ -t 1 && ${TERM:-dumb} != dumb && ! -v NO_COLOR ]]; then
   C=$'\e[1;36m'; G=$'\e[1;32m'; R=$'\e[1;31m'; D=$'\e[90m'
@@ -91,6 +122,9 @@ howto(){
   size; headbar 'СПРАВКА'
   cat <<'HELP'
  sudo fasty-guard                 меню в интерактивном терминале
+ sudo fasty-guard setup-max       MAX сразу, включая TCP/25 и выход docker0, br-*
+ fasty-guard fleet max HOST ...   проверка списка по SSH с рабочего компьютера
+ sudo fasty-guard verify [max|plus] проверка активной защиты и процесса Xray
  sudo fasty-guard setup-plus      постоянный PLUS без пробы, весь VPS и TCP/25
  sudo fasty-guard status          режим и накопленные счётчики
  sudo fasty-guard monitor [1-60]  мониторинг, интервал в секундах
@@ -126,7 +160,7 @@ readstate(){
   while read -r name p b; do
     case "$name" in
       mode) active=$p ;;
-      tcp_handshake|utp_data|dht_query|udp_tracker|http_tracker|smtp25|utp_syn_candidate|udp_announce|utp_sack|http_extra|utp_flow)
+      tcp_handshake|utp_data|dht_query|udp_tracker|http_tracker|smtp25|utp_syn_candidate|udp_announce|utp_sack|http_extra|utp_flow|smtp25_forward|utp_syn_strict|dht_alt|bt_search|http_path)
         [[ $p =~ ^[0-9]+$ && $b =~ ^[0-9]+$ ]] || return 1
         pkts[$name]=$p; octets[$name]=$b ;;
     esac
@@ -134,13 +168,14 @@ readstate(){
     $1=="counter" && $3=="{" {name=$2;next}
     $1=="packets" && name!="" {print name,$2,$4;name=""}
     /goto mode_/ {for(i=1;i<=NF;i++) if($i=="goto"){sub(/^mode_/,"",$(i+1));print "mode",$(i+1)}}' <<<"$snap")
-  [[ $active =~ ^(observe|block|strong|audit|plus)$ ]] || return 1
+  [[ $active =~ ^(observe|block|strong|audit|plus|max)$ ]] || return 1
   names=("${base_names[@]}")
-  if [[ $active == audit || $active == plus ]]; then names+=("${extra_names[@]}"); fi
+  if [[ $active == audit || $active == plus || $active == max ]]; then names+=("${extra_names[@]}"); fi
+  if [[ $active == max ]]; then names+=("${max_names[@]}"); fi
   [[ ${#pkts[@]} == ${#names[@]} ]] || return 1
   for name in "${names[@]}"; do [[ -n ${pkts[$name]+x} ]] || return 1; done
   saved=$(get_value "$root/mode")
-  [[ $saved =~ ^(observe|block|strong|plus)$ ]] || return 1
+  [[ $saved =~ ^(observe|block|strong|plus|max)$ ]] || return 1
   ports=()
   mapfile -t ports <"$root/devices" || return 1
   ((${#ports[@]})) || return 1
@@ -175,6 +210,46 @@ remember(){
   for n in "${names[@]}"; do prev[$n]=${pkts[$n]}; done
   prior_time=$now; prev_mode=$active; prior_total=$total; prior_rx=$rx; prior_tx=$tx
 }
+# Read the old, independent filter. Its time window and scope can differ.
+# Never add legacy numbers to the Guard totals. Only parse the known four rules.
+legacy(){
+  local raw totals tables
+  old_state=absent
+  old_out4=0; old_out6=0; old_fwd4=0; old_fwd6=0
+  if ! raw=$(nft -t list table inet fasty_antispam 2>/dev/null); then
+    if ! tables=$(nft list tables) || grep -Fxq 'table inet fasty_antispam' <<<"$tables"; then old_state=unknown; fi
+    return 0
+  fi
+  old_state=unknown
+  totals=$(awk '
+    $1=="chain" {chain=$2}
+    $1=="type" && $2=="filter" && $3=="hook" && $4==chain && $5=="priority" && ($6=="-20;" || ($6=="filter" && $7=="-" && $8=="20;")) {hook[chain]++}
+    $1=="meta" && $2=="nfproto" && ($3=="ipv4" || $3=="ipv6") && (chain=="output" || chain=="forward") {
+      p=4
+      if (chain=="output") {
+        if ($4!="oifname" || $5!="!=" || $6!="\"lo\"") next
+        p=7
+      }
+      if ($p!="tcp" || $(p+1)!="dport" || $(p+2)!="25" || $(p+3)!="counter" ||
+          $(p+4)!="packets" || $(p+5)!~/^[0-9]+$/ || $(p+6)!="bytes" || $(p+8)!="reject" ||
+          $(p+9)!="with" || $(p+10)!="tcp" || $(p+11)!="reset" || NF!=p+11) next
+      k=chain $3; seen[k]++; val[k]=$(p+5)
+    }
+    END{
+      if(hook["output"]!=1 || hook["forward"]!=1 || seen["outputipv4"]!=1 || seen["outputipv6"]!=1 ||
+         seen["forwardipv4"]!=1 || seen["forwardipv6"]!=1)exit 1
+      print val["outputipv4"],val["outputipv6"],val["forwardipv4"],val["forwardipv6"]
+    }' <<<"$raw") || return 0
+  read -r old_out4 old_out6 old_fwd4 old_fwd6 <<<"$totals"
+  old_state=recognized
+}
+legacy_line(){
+  legacy
+  case $old_state in
+    recognized) printf ' %sSMTP отдельно · fasty_antispam · OUT v4/v6 %s/%s · FWD %s/%s%s\n' "$D" "$old_out4" "$old_out6" "$old_fwd4" "$old_fwd6" "$Z" ;;
+    unknown) echo ' fasty_antispam · не удалось проверить внешние правила' ;;
+  esac
+}
 asjson(){
   local n comma=
   printf '{"version":"%s","time":%d,"mode":"%s","persistent":"%s","trial":%d,"remaining":%d,"matches":%d,"dropped":%d,"interfaces":[' "$VERSION" "$now" "$active" "$saved" "$trial_now" "$seconds_left" "$total" "$dropped"
@@ -182,6 +257,11 @@ asjson(){
   printf '],"counters":{'
   comma=
   for n in "${names[@]}"; do printf '%s"%s":{"packets":%s,"bytes":%s}' "$comma" "$n" "${pkts[$n]}" "${octets[$n]}"; comma=,; done
+  legacy
+  printf '},"legacy_antispam":{"state":"%s"' "$old_state"
+  if [[ $old_state == recognized ]]; then
+    printf ',"output_ipv4":%s,"output_ipv6":%s,"forward_ipv4":%s,"forward_ipv6":%s' "$old_out4" "$old_out6" "$old_fwd4" "$old_fwd6"
+  fi
   printf '}}\n'
 }
 fmt_bytes(){
@@ -196,7 +276,7 @@ mbit(){
   pretty="$((n/10)).$((n%10))"
 }
 dashboard(){
-  local layout=$1 i n label colour modecolour rate delta disp timeleft pretty host ips up down op
+  local layout=$1 i n label colour modecolour rate delta disp timeleft pretty host ips up down op compact=0 hidden=0
   size; headbar "$layout"
   modecolour=$G
   [[ $active != observe ]] || modecolour=$Y
@@ -222,6 +302,7 @@ dashboard(){
     printf ' %s↓ %s   ↑ %s Мбит/с%s\n' "$C" "$down" "$up" "$Z"
   fi
   line
+  if [[ $layout == MENU ]] && ((rows<${#names[@]}+16)); then compact=1; fi
   if ((width>=58)); then
     printf ' %sСигнатура           Пакеты      Объём      пак/с   Действие%s\n' "$D" "$Z"
   else
@@ -229,6 +310,7 @@ dashboard(){
   fi
   for i in "${!names[@]}"; do
     n=${names[i]}; label=${titles[i]}
+    if ((compact && pkts[$n]==0)); then hidden=$((hidden+1)); continue; fi
     if ! is_drop "$n"; then
       colour=$C; op=COUNT
     else
@@ -246,7 +328,9 @@ dashboard(){
       printf ' %-13s%8s  %s%s%s\n' "$label" "${pkts[$n]}" "$colour" "$op" "$Z"
     fi
   done
+  if ((hidden)); then printf ' %sСкрыто нулевых счётчиков: %d · 1 — все%s\n' "$D" "$hidden" "$Z"; fi
   line
+  legacy_line
   if [[ $layout == LIVE ]]; then
     printf ' %sQ%s  Выход    %s%s UTC%s\n' "$C" "$Z" "$D" "$(date -u +%T)" "$Z"
   elif [[ $layout != MENU ]]; then
@@ -326,7 +410,12 @@ doctor(){
     printf ' %sOK%s  Интерфейсы · %s\n' "$G" "$Z" "${real//$'\n'/ }"
   else echo " ${R}!!${Z}  Проверьте маршруты по умолчанию"; bad=1; fi
   if "$ctl" check; then echo " ${G}OK${Z}  Проверка правил"; else bad=1; fi
-  old=$(nft list tables | grep -E '^table (ip6?|inet) fasty' | grep -v " $tab$" || :)
+  if [[ ${active:-} == max ]]; then
+    if max_rules; then echo " ${G}OK${Z}  MAX · OUTPUT + FORWARD · правила сверены"
+    else echo " ${R}!!${Z}  MAX · проверьте целостность активных правил"; bad=1; fi
+  fi
+  legacy_line
+  old=$(nft list tables | grep -E '^table (ip6?|inet) fasty' | grep -v " $tab$" | grep -vFx 'table inet fasty_antispam' || :)
   if [[ -n $old ]]; then
     printf ' %sДругие таблицы Fasty продолжают работать%s\n%s\n' "$Y" "$Z" "$old"
   fi
@@ -358,6 +447,7 @@ menu(){
     else
       printf ' A Аудит 10 мин P Тест PLUS\n 7 Сохранить PLUS   R TCP\n'
     fi
+    printf ' %s8%s MAX   %sV%s Проверка защиты\n' "$C" "$Z" "$C" "$Z"
     printf ' %s›%s ' "$C" "$Z"
     read -rsn1 k || return 0
     printf '\n\e[?25h'
@@ -366,12 +456,14 @@ menu(){
       1) (monitor 2) || :; printf '\e[?1049h\e[?25l'; continue ;;
       r|R) "$ctl" risks || : ;;
       d|D) "$ctl" doctor || : ;;
+      v|V) "$ctl" verify || : ;;
       l|L) "$ctl" logs || : ;;
       h|H) "$ctl" help ;;
-      2|3|4|5|6|7|a|A|p|P|x|X)
+      2|3|4|5|6|7|8|a|A|p|P|x|X)
         case "$k" in
           a|A) cmd=(trial audit); msg='Из BLOCK на 10 мин. Новые совпадения только считаем.'; label=trial ;;
           p|P) cmd=(trial plus); msg='Из BLOCK на 10 мин. Новые совпадения блокируем.'; label=trial ;;
+          8) cmd=(setup-max); msg='Постоянный MAX без таймера. Фильтровать выход с хоста и docker0/br-*, включая TCP/25?'; label=max ;;
           7) cmd=(plus); msg='Сохранить PLUS с блокировкой TCP/25 и новых совпадений?'; label=plus ;;
           2) cmd=(trial); msg='Проба на 10 мин. Сигнатуры и TCP/25 для всего VPS.'; label=trial ;;
           3) cmd=(block); msg='Постоянно блокировать сигнатуры и TCP/25 на всём VPS?'; label=block ;;
@@ -380,7 +472,7 @@ menu(){
           6) cmd=(strong); msg='Постоянный block + µTP SYN. Возможны ложные срабатывания.'; label=strong ;;
           x|X) cmd=(remove); msg='Удалить Fasty Guard 2 вместе с его правилами?'; label=remove ;;
         esac
-        echo ' Смена режима сбрасывает счётчики.'
+        echo ' При смене режима счётчики обнуляются.'
         if prompt "$msg" "$label"; then
           if "$ctl" "${cmd[@]}"; then
             if [[ $label == remove ]]; then return 0; fi
@@ -418,12 +510,61 @@ plus_ready(){
       exit !ok
     }' <<<"$rules"
 }
+# Stateful counters and dynamic set members are excluded from the runtime fingerprint.
+# This detects drift in our own rules, not tampering by a privileged administrator.
+max_hash(){
+  local sum
+  sum=$(nft -snt list table inet "$tab" | sha256sum) || return 1
+  printf '%s' "${sum%% *}"
+}
+max_rules(){
+  local kernel dev actual
+  [[ -s $stamp ]] || return 1
+  actual=$(max_hash) || return 1
+  [[ $actual =~ ^[0-9a-f]{64}$ && $actual == "$(get_value "$stamp")" ]] || return 1
+  kernel=$(nft -t list table inet "$tab") || return 1
+  [[ $kernel == *"hook output"* && $kernel == *"hook forward"* ]] || return 1
+  for dev in "${ports[@]}"; do
+    [[ $kernel == *"oifname \"$dev\" ct direction original goto mode_max"* &&
+       $kernel == *"oifname \"$dev\" ct direction original goto docker_egress"* ]] || return 1
+  done
+  [[ $kernel == *'iifname "docker0" goto routed_max'* && $kernel == *'iifname "br-*" goto routed_max'* ]] || return 1
+  awk '
+    $NF=="drop" && $(NF-2)=="name" {name=$(NF-1);gsub(/"/,"",name); hits[name]++}
+    END {
+      ok=(hits["dht_query"]==3 && hits["http_extra"]==33 && hits["http_tracker"]==22 &&
+          hits["smtp25"]==1 && hits["tcp_handshake"]==11 && hits["udp_announce"]==19 &&
+          hits["udp_tracker"]==1 && hits["utp_data"]==3 && hits["utp_flow"]==4 &&
+          hits["utp_sack"]==30 && !hits["utp_syn_candidate"] && hits["smtp25_forward"]==1 &&
+          hits["utp_syn_strict"]==1 && hits["dht_alt"]==12 && hits["bt_search"]==1 && hits["http_path"]==22)
+      exit !ok
+    }' <<<"$kernel"
+}
+ready(){
+  if [[ $1 == plus ]]; then plus_ready; return; fi
+  [[ $1 == max ]] && readstate && [[ $active == max && $saved == max && ! -e $tokenfile ]] && max_rules
+}
+verify(){
+  local want=${1:-} core routes
+  [[ -z $want || $want == plus || $want == max ]] || die 'Usage: verify [max|plus]'
+  verify_node
+  systemctl is-active --quiet "$unit" && systemctl is-enabled --quiet "$unit" || die 'Service inactive or autostart disabled.'
+  readstate || die 'No readable Guard rules. Run doctor.'
+  [[ -n $want ]] || want=$active
+  [[ $want == max || $want == plus ]] || die "Expected permanent PLUS or MAX. Found $active."
+  [[ $active == "$want" && $saved == "$want" && ! -e $tokenfile ]] || die "Need permanent $want. Active=$active saved=$saved trial=$trial_now."
+  routes=$(discover) || die 'Cannot read default routes.'
+  [[ $routes == "$(get_value "$root/devices")" ]] || die 'Default route changed.'
+  ready "$want" || die "Cannot verify $want rules. Run doctor."
+  core=$(docker top remnanode -eo pid,comm | awk '$1~/^[0-9]+$/ && ($2=="rw-core" || $2=="xray"){print $2; found=1} END{exit !found}') || die 'Cannot confirm rw-core/xray in remnanode.'
+  printf 'OK  %s  %s  persistent=%s  trial=0  counters=%s  core=%s  version=%s\n' "$(uname -n)" "${active^^}" "$saved" "${#names[@]}" "${core%%$'\n'*}" "$VERSION"
+}
 deploy(){
-  local current new
+  local current new requested=${action#setup-}
   local -a install_flags=()
-  if [[ $action == setup-plus ]]; then
+  if [[ $action == setup-plus || $action == setup-max ]]; then
     verify_node
-    install_flags=(--plus)
+    install_flags=("--$requested")
   fi
   [[ -f $self && $self != /dev/* ]] || die 'Download to a regular file first.'
   if [[ ! -e $ctl ]]; then
@@ -436,14 +577,14 @@ deploy(){
     new=$(digest "$self")
     if [[ $current == "$new" ]]; then
       echo "Уже установлена версия $VERSION. Правила не изменены."
-    elif [[ $current == "$baseline" || $current == "$stable" || $current == "$v220" ]]; then
-      [[ ! -e $tokenfile || $action == setup-plus ]] || die 'Wait for trial to finish.'
+    elif [[ $current == "$baseline" || $current == "$stable" || $current == "$v220" || $current == "$v221" ]]; then
+      [[ ! -e $tokenfile || $action == setup-plus || $action == setup-max ]] || die 'Wait for trial to finish.'
       [[ -f $unitfile ]] && grep -Fqx "ExecStart=$ctl load" "$unitfile" || die 'Unexpected service file.'
       "$BASH" "$self" check
       "$BASH" "$self" doctor
       exec 9>/run/fasty-guard-v2.lock
       flock -w 10 9 || die 'Busy.'
-      [[ ( ! -e $tokenfile || $action == setup-plus ) && $(digest "$ctl") == "$current" ]] || die 'State changed. Retry later.'
+      [[ ( ! -e $tokenfile || $action == setup-plus || $action == setup-max ) && $(digest "$ctl") == "$current" ]] || die 'State changed. Retry later.'
       tmp=$(mktemp /usr/local/sbin/.fasty-guard.XXXXXXXX)
       install -m 0750 "$self" "$tmp"
       [[ $(digest "$tmp") == "$new" ]] || die 'Copy failed.'
@@ -461,11 +602,12 @@ deploy(){
     fi
     exec 8>&-
   fi
-  if [[ $action == setup-plus ]]; then
-    "$ctl" plus --direct
+  if [[ $action == setup-plus || $action == setup-max ]]; then
+    "$ctl" "$requested" --direct
     "$ctl" doctor
-    plus_ready || die 'PLUS verification failed. Check sudo fasty-guard status.'
-    printf 'OK  %s  PLUS  persistent=plus  trial=0  counters=11\n' "$(uname -n)"
+    if [[ $requested == max ]]; then verify max; return; fi
+    ready "$requested" || die "Failed to verify $requested. Run sudo fasty-guard doctor."
+    printf 'OK  %s  %s  persistent=%s  trial=0  counters=%s\n' "$(uname -n)" "${requested^^}" "$requested" "${#names[@]}"
   elif tty_ok; then exec "$ctl" menu; else "$ctl" status; fi
 }
 revert_controller(){
@@ -501,8 +643,8 @@ case "$action" in
 esac
 [[ $EUID -eq 0 ]] || die 'Run with sudo.'
 case "$action" in
-  setup|setup-plus)
-    [[ $# == 1 ]] || die 'Usage: setup or setup-plus'
+  setup|setup-plus|setup-max)
+    [[ $# == 1 ]] || die 'Usage: setup, setup-plus or setup-max'
     deploy; exit 0 ;;
   install|remove)
     exec 8>/run/fasty-guard-v2.install.lock
@@ -517,6 +659,7 @@ case "$action" in
   rollback) revert_controller; exit 0 ;;
   logs) exec journalctl -u "$unit" -n 25 --no-pager -o short-iso ;;
   doctor) doctor; exit $? ;;
+  verify) verify "${2:-}"; exit 0 ;;
   update) upgrade "${2:-}"; exit 0 ;;
 esac
 if [[ $action == install ]]; then
@@ -538,7 +681,7 @@ if [[ $action == install ]]; then
     echo "Uplink: $dev"
   done <<<"$devices"
   initial=observe
-  if [[ ${2:-} == --plus ]]; then initial=plus; fi
+  case ${2:-} in --plus) initial=plus ;; --max) initial=max ;; '') ;; *) die 'Unknown installation mode.' ;; esac
   echo "Initial mode: $initial. Existing filters remain in effect."
   mkdir -m 700 "$root"
   rollback_install(){
@@ -580,8 +723,8 @@ UNIT
   systemctl daemon-reload
   systemctl enable --now "$unit"
   "$ctl" status
-  if [[ $initial == plus ]]; then
-    plus_ready || die 'PLUS verification failed during installation.'
+  if [[ $initial == plus || $initial == max ]]; then
+    ready "$initial" || die "Failed to verify $initial during installation."
   fi
   trap - EXIT INT TERM
   if [[ $initial == observe ]]; then
@@ -617,6 +760,7 @@ clear_trial(){
 if [[ $action == unload ]]; then
   if ((have)); then nft delete table inet "$tab"; fi
   clear_trial
+  rm -f -- "$stamp"
   exit 0
 fi
 devices=$(cat "$root/devices")
@@ -624,7 +768,7 @@ devices=$(cat "$root/devices")
 mapfile -t uplinks <<<"$devices"
 for dev in "${uplinks[@]}"; do safe_device "$dev" || die 'Invalid saved interface.'; done
 persistent=$(cat "$root/mode")
-case "$persistent" in observe|block|strong|plus) ;; *) die 'Invalid saved mode.';; esac
+case "$persistent" in observe|block|strong|plus|max) ;; *) die 'Invalid saved mode.';; esac
 check_uplinks(){
   local current
   current=$(discover) || { echo 'No main default route.' >&2; return 1; }
@@ -641,7 +785,7 @@ case "$action" in
   restore)
     [[ -s $tokenfile && $(cat "$tokenfile") == "${2:-}" ]] || exit 0
     mode=$persistent ;;
-  observe|block|strong|plus|trial)
+  observe|block|strong|plus|max|trial)
     systemctl is-active --quiet "$unit" || die 'Service inactive.'
     mode=$action
     if [[ $action == trial ]]; then
@@ -654,10 +798,11 @@ case "$action" in
       verify_node
       check_uplinks || die 'Check interfaces.'
     fi
-    if [[ $action == plus && ${2:-} == --direct ]]; then
+    if [[ $action == max && ${2:-} != --direct ]]; then die 'Use sudo fasty-guard setup-max'; fi
+    if [[ ( $action == plus || $action == max ) && ${2:-} == --direct ]]; then
       systemctl is-enabled --quiet "$unit" || die 'Autostart disabled.'
-      if plus_ready; then
-        echo 'PLUS already active. Counters preserved.'
+      if ready "$action"; then
+        echo "${action^^} already active. Counters preserved."
         exit 0
       fi
     elif [[ $mode == audit || $mode == plus ]]; then
@@ -687,7 +832,7 @@ handshake(){
 }
 build(){
   local dev w pos rest pre slot next extra=
-  case "$mode" in audit) extra=return ;; plus) extra=drop ;; esac
+  case "$mode" in audit) extra=return ;; plus|max) extra=drop ;; esac
   if ((have)); then echo "delete table inet $tab"; fi
   echo "create table inet $tab"
   for n in smtp25 dht_query udp_tracker utp_data utp_syn_candidate tcp_handshake http_tracker; do
@@ -700,6 +845,12 @@ build(){
     done
     for n in "${extra_names[@]}"; do echo "add counter inet $tab $n"; done
   fi
+  if [[ $mode == max ]]; then
+    for n in "${max_names[@]}"; do echo "add counter inet $tab $n"; done
+    echo "add chain inet $tab fasty_forward_v2 { type filter hook forward priority 9; policy accept; }"
+    chain docker_egress
+    chain routed_max
+  fi
   echo "add chain inet $tab fasty_output_v2 { type filter hook output priority 9; policy accept; }"
   chain "mode_$mode"
   chain tcp_scan
@@ -707,6 +858,17 @@ build(){
   for dev in "${uplinks[@]}"; do
     rule fasty_output_v2 "oifname \"$dev\" ct direction original goto mode_$mode"
   done
+  if [[ $mode == max ]]; then
+    # Outbound from conventional Docker bridge interfaces only. Exclude DNAT and replies.
+    for dev in "${uplinks[@]}"; do
+      rule fasty_forward_v2 "oifname \"$dev\" ct direction original goto docker_egress"
+    done
+    rule docker_egress 'ct status dnat return'
+    rule docker_egress 'iifname "docker0" goto routed_max'
+    rule docker_egress 'iifname "br-*" goto routed_max'
+    rule routed_max 'tcp dport 25 counter name smtp25_forward drop'
+    rule routed_max 'goto mode_max'
+  fi
   rule "mode_$mode" "meta l4proto tcp goto tcp_scan"
   rule "mode_$mode" "meta l4proto udp goto udp_scan"
   # TCP/25 is an egress policy, NOT proof of spam. No rules for 465 or 587.
@@ -716,6 +878,28 @@ build(){
   rule udp_scan "udp length >= 60 @th,64,128 0x64313a6164393a696e666f5f68617368 @th,192,24 0x32303a counter name dht_query $verdict"
   rule udp_scan "udp length >= 60 @th,64,128 0x64313a6164363a74617267657432303a counter name dht_query $verdict"
   rule udp_scan "udp length >= 24 @th,64,96 0x000004172710198000000000 counter name udp_tracker $verdict"
+  if [[ $mode == max ]]; then
+    # BEP 14 peer discovery and alternate KRPC key order (BEP 5).
+    # No rule based solely on a UDP port or a short, generic bencode marker.
+    rule udp_scan "udp length >= 60 @th,64,128 0x42542d534541524348202a2048545450 @th,192,96 0x2f312e310d0a486f73743a20 counter name bt_search drop"
+    chain krpc
+    rule udp_scan "udp length >= 80 @th,64,24 0x64313a jump krpc"
+    # get_peers, announce_peer and find_node with q, y, t2 or t4 first.
+    rule krpc "@th,64,128 0x64313a71393a6765745f706565727331 @th,192,24 0x3a6164 counter name dht_alt drop"
+    rule krpc "@th,64,128 0x64313a79313a71313a71393a6765745f @th,192,72 0x7065657273313a6164 counter name dht_alt drop"
+    rule krpc "@th,64,48 0x64313a74323a @th,128,128 0x313a79313a71313a71393a6765745f70 @th,256,64 0x65657273313a6164 counter name dht_alt drop"
+    rule krpc "@th,64,48 0x64313a74343a @th,144,128 0x313a79313a71313a71393a6765745f70 @th,272,64 0x65657273313a6164 counter name dht_alt drop"
+    rule krpc "@th,64,128 0x64313a7131333a616e6e6f756e63655f @th,192,64 0x70656572313a6164 counter name dht_alt drop"
+    rule krpc "@th,64,128 0x64313a79313a71313a7131333a616e6e @th,192,112 0x6f756e63655f70656572313a6164 counter name dht_alt drop"
+    rule krpc "@th,64,48 0x64313a74323a @th,128,128 0x313a79313a71313a7131333a616e6e6f @th,256,104 0x756e63655f70656572313a6164 counter name dht_alt drop"
+    rule krpc "@th,64,48 0x64313a74343a @th,144,128 0x313a79313a71313a7131333a616e6e6f @th,272,104 0x756e63655f70656572313a6164 counter name dht_alt drop"
+    rule krpc "@th,64,128 0x64313a71393a66696e645f6e6f646531 @th,192,24 0x3a6164 counter name dht_alt drop"
+    rule krpc "@th,64,128 0x64313a79313a71313a71393a66696e64 @th,192,72 0x5f6e6f6465313a6164 counter name dht_alt drop"
+    rule krpc "@th,64,48 0x64313a74323a @th,128,128 0x313a79313a71313a71393a66696e645f @th,256,64 0x6e6f6465313a6164 counter name dht_alt drop"
+    rule krpc "@th,64,48 0x64313a74343a @th,144,128 0x313a79313a71313a71393a66696e645f @th,272,64 0x6e6f6465313a6164 counter name dht_alt drop"
+    # Narrow BEP 29 v1 SYN. Other SYN candidates remain observation-only.
+    rule udp_scan "udp length 28 udp dport != 53 udp dport != 5353 @th,64,16 0x4100 @th,96,32 != 0 @th,128,32 0 @th,160,32 != 0 @th,192,32 0x00010000 counter name utp_syn_strict drop"
+  fi
   # BEP 29: DATA v1, no extension or a single 4/8 byte SACK. Require full BEP 3 prefix.
   rule udp_scan "udp length >= 48 @th,64,16 0x0100 $(handshake 224) counter name utp_data $verdict"
   for w in 4 8; do
@@ -724,23 +908,38 @@ build(){
   if [[ -n $extra ]]; then
     # BEP 15 UDP announce: action 1, event 0..3, port, BEP 20 client prefix and delimiter.
     # Check only the fixed fields. Do not retain client, IP, peer ID or hash.
+    chain follow_data
     chain udp_announce_check
     rule udp_scan "udp length >= 106 @th,128,32 1 @th,704,32 <= 3 @th,832,16 != 0 @th,408,8 0x2d jump udp_announce_check"
     for pre in 2d7142 2d5452 2d5554 2d4c54 2d6c74 2d4445 2d415a; do
       rule udp_announce_check "@th,352,24 0x$pre counter name udp_announce $extra"
     done
     # Single SACK, last extension. Still require the complete 20-byte protocol marker.
+    if [[ $mode == max ]]; then
+      # Additional client markers (-KT, -UW, -WD, -WW, -XL, -BC, -MO,
+      # -FW, -ST, -BT, -TX, -BI) after validating the announce structure.
+      for pre in 2d4b54 2d5557 2d5744 2d5757 2d584c 2d4243 2d4d4f 2d4657 2d5354 2d4254 2d5458 2d4249; do
+        rule udp_announce_check "@th,352,24 0x$pre counter name udp_announce drop"
+      done
+    fi
     chain sack_check
     rule udp_scan "udp length >= 62 @th,64,16 0x0101 @th,224,8 0 goto sack_check"
     for w in 12 16 20 24 28 32; do
       rule sack_check "udp length >= $((50+w)) @th,232,8 $w $(handshake $((240+w*8))) counter name utp_sack $extra"
     done
   fi
+  if [[ $mode == max ]]; then
+    # Longer SACK masks with a complete protocol header. Inspect only SACK packets.
+    for ((w=36;w<=128;w+=4)); do
+      rule sack_check "@th,232,8 $w udp length >= $((50+w)) $(handshake $((240+w*8))) counter name utp_sack drop"
+    done
+    # A nonmatching SACK can still carry opaque data in an observed uTP flow.
+    rule sack_check "udp length >= 62 ct status seen-reply @th,128,32 != 0 @th,208,16 != 0 goto follow_data"
+  fi
   if [[ -n $extra ]]; then
     # BEP 29 heuristic. The first DATA must use the next connection ID (low 2 bits).
     # Require a reply, nonzero timing and ACK, same conntrack entry and a previous SYN.
     chain remember_syn
-    chain follow_data
     rule udp_scan "udp length 28 udp dport != 53 udp dport != 5353 @th,64,16 0x4100 @th,128,32 0 @th,208,16 0 jump remember_syn"
     rule udp_scan "udp length >= 48 @th,64,16 0x0100 ct status seen-reply @th,128,32 != 0 @th,208,16 != 0 goto follow_data"
     for slot in 0 1 2 3; do
@@ -769,6 +968,11 @@ build(){
       rule "tcp_$w" "@th,$pos,128 0x474554202f7363726170652e7068703f @th,$rest,80 0x696e666f5f686173683d counter name http_extra $extra"
       rule "tcp_$w" "@th,$pos,128 0x474554202f747261636b65722f616e6e @th,$rest,128 0x6f756e63653f696e666f5f686173683d counter name http_extra $extra"
     fi
+    if [[ $mode == max ]]; then
+      # GET /<32 bytes>/announce or scrape. Do not retain the path or its token.
+      rule "tcp_$w" "@th,$((pos+32)),8 0x2f @th,$((pos+296)),128 0x2f616e6e6f756e63653f696e666f5f68 @th,$((pos+424)),32 0x6173683d counter name http_path drop"
+      rule "tcp_$w" "@th,$((pos+32)),8 0x2f @th,$((pos+296)),128 0x2f7363726170653f696e666f5f686173 @th,$((pos+424)),16 0x683d counter name http_path drop"
+    fi
   done
 }
 build > "$tmp"
@@ -781,12 +985,18 @@ if [[ $action == trial ]]; then
     "$ctl" restore "$token"
   printf '%s\n' "$token" > "$tokenfile"
 fi
-if [[ $action == block || $action == observe || $action == strong || $action == plus ]]; then
+if [[ $action == block || $action == observe || $action == strong || $action == plus || $action == max ]]; then
   printf '%s\n' "$mode" > "$root/mode.new"
 fi
 if ! nft -f "$tmp"; then
   if [[ $action == trial ]]; then clear_trial; fi
   die 'Transaction failed. Check status.'
+fi
+if [[ $mode == max ]]; then
+  sum=$(max_hash) || die 'MAX rules loaded, fingerprint unavailable. Run doctor.'
+  printf '%s\n' "$sum" >"$stamp"
+else
+  rm -f -- "$stamp"
 fi
 if [[ $action == trial ]]; then
   if [[ $mode == audit ]]; then
@@ -795,7 +1005,7 @@ if [[ $action == trial ]]; then
     echo "Trial: $mode for 600 seconds. To keep it: sudo fasty-guard $mode"
   fi
 else
-  if [[ $action == block || $action == observe || $action == strong || $action == plus ]]; then
+  if [[ $action == block || $action == observe || $action == strong || $action == plus || $action == max ]]; then
     mv -f "$root/mode.new" "$root/mode"
   fi
   clear_trial
