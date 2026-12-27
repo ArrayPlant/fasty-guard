@@ -1,6 +1,7 @@
 #!/bin/bash
-# Fasty Guard 2.2.0 | Dedicated Remnawave exit VPS, Docker network=host.
+# Fasty Guard 2.2.1 | Dedicated Remnawave exit VPS, Docker network=host.
 # Run: sudo bash fasty-guard.sh setup   (new install starts in observe)
+# Explicit permanent activation: sudo bash fasty-guard.sh setup-plus (no trial, includes outbound TCP/25).
 # Offline installation. Network access only for explicit update. New table only. All host apps using the selected uplinks.
 set -Eeuo pipefail
 export LC_ALL=C PATH=/usr/sbin:/usr/bin:/sbin:/bin
@@ -42,7 +43,8 @@ inventory(){
   fi
 }
 # Interactive control and read-only reports. No terminal libraries required.
-VERSION=2.2.0
+VERSION=2.2.1
+v220=a8b2e77588a2bc163a6ce6e48327da9f3aa8b2b770d96368e81264f304f4a8a6
 REPO=ArrayPlant/fasty-guard
 stable=6614ec95a083a8c3c402703b707632e8d21451a078302d2844a852909834a7eb
 baseline=5f9d7925392c206bba5825e3ccf2979ae5fb77cc8cf3747ffa6c909325c0404a
@@ -89,6 +91,7 @@ howto(){
   size; headbar 'СПРАВКА'
   cat <<'HELP'
  sudo fasty-guard                 меню в интерактивном терминале
+ sudo fasty-guard setup-plus      постоянный PLUS без пробы, весь VPS и TCP/25
  sudo fasty-guard status          режим и накопленные счётчики
  sudo fasty-guard monitor [1-60]  мониторинг, интервал в секундах
  sudo fasty-guard rollback        вернуть программу 2.1 после обновления в BLOCK
@@ -393,11 +396,38 @@ menu(){
 }
 # One verified file. The 2.0 migration changes only the controller; no live rule reload.
 digest(){ local hash; hash=$(sha256sum -- "$1") || return 1; printf '%s' "${hash%% *}"; }
+# Inspect both the saved setting and kernel rules. Avoid resetting working PLUS nodes.
+plus_ready(){
+  local rules dev
+  readstate || return 1
+  [[ $active == plus && $saved == plus && ! -e $tokenfile ]] || return 1
+  rules=$(nft -t list table inet "$tab") || return 1
+  [[ $rules == *"hook output"* ]] || return 1
+  for dev in "${ports[@]}"; do
+    [[ $rules == *"oifname \"$dev\" ct direction original goto mode_plus"* ]] || return 1
+  done
+  awk '
+    $NF=="drop" && $(NF-2)=="name" {
+      name=$(NF-1); gsub(/"/,"",name); hits[name]++
+    }
+    END {
+      ok=(hits["dht_query"]==3 && hits["http_extra"]==33 && hits["http_tracker"]==22 &&
+          hits["smtp25"]==1 && hits["tcp_handshake"]==11 && hits["udp_announce"]==7 &&
+          hits["udp_tracker"]==1 && hits["utp_data"]==3 && hits["utp_flow"]==4 &&
+          hits["utp_sack"]==6 && !hits["utp_syn_candidate"])
+      exit !ok
+    }' <<<"$rules"
+}
 deploy(){
   local current new
+  local -a install_flags=()
+  if [[ $action == setup-plus ]]; then
+    verify_node
+    install_flags=(--plus)
+  fi
   [[ -f $self && $self != /dev/* ]] || die 'Download to a regular file first.'
   if [[ ! -e $ctl ]]; then
-    "$BASH" "$self" install
+    "$BASH" "$self" install "${install_flags[@]}"
   else
     [[ -f $ctl && ! -L $ctl ]] || die 'Unexpected controller.'
     exec 8>/run/fasty-guard-v2.install.lock
@@ -406,14 +436,14 @@ deploy(){
     new=$(digest "$self")
     if [[ $current == "$new" ]]; then
       echo "Уже установлена версия $VERSION. Правила не изменены."
-    elif [[ $current == "$baseline" || $current == "$stable" ]]; then
-      [[ ! -e $tokenfile ]] || die 'Wait for trial to finish.'
+    elif [[ $current == "$baseline" || $current == "$stable" || $current == "$v220" ]]; then
+      [[ ! -e $tokenfile || $action == setup-plus ]] || die 'Wait for trial to finish.'
       [[ -f $unitfile ]] && grep -Fqx "ExecStart=$ctl load" "$unitfile" || die 'Unexpected service file.'
       "$BASH" "$self" check
       "$BASH" "$self" doctor
       exec 9>/run/fasty-guard-v2.lock
       flock -w 10 9 || die 'Busy.'
-      [[ ! -e $tokenfile && $(digest "$ctl") == "$current" ]] || die 'State changed. Retry later.'
+      [[ ( ! -e $tokenfile || $action == setup-plus ) && $(digest "$ctl") == "$current" ]] || die 'State changed. Retry later.'
       tmp=$(mktemp /usr/local/sbin/.fasty-guard.XXXXXXXX)
       install -m 0750 "$self" "$tmp"
       [[ $(digest "$tmp") == "$new" ]] || die 'Copy failed.'
@@ -431,7 +461,12 @@ deploy(){
     fi
     exec 8>&-
   fi
-  if tty_ok; then exec "$ctl" menu; else "$ctl" status; fi
+  if [[ $action == setup-plus ]]; then
+    "$ctl" plus --direct
+    "$ctl" doctor
+    plus_ready || die 'PLUS verification failed. Check sudo fasty-guard status.'
+    printf 'OK  %s  PLUS  persistent=plus  trial=0  counters=11\n' "$(uname -n)"
+  elif tty_ok; then exec "$ctl" menu; else "$ctl" status; fi
 }
 revert_controller(){
   exec 8>/run/fasty-guard-v2.install.lock
@@ -466,7 +501,9 @@ case "$action" in
 esac
 [[ $EUID -eq 0 ]] || die 'Run with sudo.'
 case "$action" in
-  setup) deploy; exit 0 ;;
+  setup|setup-plus)
+    [[ $# == 1 ]] || die 'Usage: setup or setup-plus'
+    deploy; exit 0 ;;
   install|remove)
     exec 8>/run/fasty-guard-v2.install.lock
     flock -n 8 || die 'Another install/remove is running.' ;;
@@ -500,7 +537,9 @@ if [[ $action == install ]]; then
     ip link show dev "$dev" >/dev/null || die "Unknown device: $dev"
     echo "Uplink: $dev"
   done <<<"$devices"
-  echo 'Initial mode: observe. Existing filters remain in effect.'
+  initial=observe
+  if [[ ${2:-} == --plus ]]; then initial=plus; fi
+  echo "Initial mode: $initial. Existing filters remain in effect."
   mkdir -m 700 "$root"
   rollback_install(){
     trap - EXIT INT TERM
@@ -519,7 +558,7 @@ if [[ $action == install ]]; then
   trap rollback_install EXIT
   trap 'exit 1' INT TERM
   printf '%s\n' "$devices" > "$root/devices"
-  echo observe > "$root/mode"
+  echo "$initial" > "$root/mode"
   install -m 0750 "$0" "$ctl"
   "$ctl" check
   cat >"$unitfile" <<'UNIT'
@@ -541,8 +580,13 @@ UNIT
   systemctl daemon-reload
   systemctl enable --now "$unit"
   "$ctl" status
+  if [[ $initial == plus ]]; then
+    plus_ready || die 'PLUS verification failed during installation.'
+  fi
   trap - EXIT INT TERM
-  echo 'Ready. Trial: sudo fasty-guard trial   Remove: sudo fasty-guard remove'
+  if [[ $initial == observe ]]; then
+    echo 'Ready. Trial: sudo fasty-guard trial   Remove: sudo fasty-guard remove'
+  fi
   exit 0
 fi
 [[ -d $root && -f $root/mode && -f $root/devices && -f $ctl ]] || die 'Not installed. Run sudo bash fasty-guard.sh install'
@@ -606,7 +650,17 @@ case "$action" in
       [[ ! -e $tokenfile ]] || die 'Trial already active.'
       [[ $mode != "$persistent" ]] || die 'Already active.'
     fi
-    if [[ $mode == audit || $mode == plus ]]; then
+    if [[ $mode != observe ]]; then
+      verify_node
+      check_uplinks || die 'Check interfaces.'
+    fi
+    if [[ $action == plus && ${2:-} == --direct ]]; then
+      systemctl is-enabled --quiet "$unit" || die 'Autostart disabled.'
+      if plus_ready; then
+        echo 'PLUS already active. Counters preserved.'
+        exit 0
+      fi
+    elif [[ $mode == audit || $mode == plus ]]; then
       [[ $persistent == block || ( $persistent == plus && $action == plus ) ]] || die 'Set permanent BLOCK first.'
       if [[ $action == plus && $persistent != plus ]]; then
         readstate && [[ $active == plus && $trial_now == 1 && $seconds_left -gt 0 ]] || die 'First run sudo fasty-guard trial plus.'
@@ -615,7 +669,6 @@ case "$action" in
         readstate && [[ $active == block ]] || die 'Need active BLOCK.'
       fi
     fi
-    if [[ $mode != observe ]]; then verify_node; check_uplinks || die 'Check interfaces.'; fi
     ;;
   *) howto; exit 2 ;;
 esac
