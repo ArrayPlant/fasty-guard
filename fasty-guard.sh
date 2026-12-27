@@ -1,9 +1,9 @@
 #!/bin/bash
-# Fasty Guard 2.5.0 | Standalone Linux egress firewall for dedicated exit hosts.
+# Fasty Guard 2.6.0 | Standalone Linux egress firewall for dedicated exit hosts.
 # Run: sudo bash fasty-guard.sh setup   (new install starts in observe)
 # Explicit permanent activation: sudo bash fasty-guard.sh setup-plus (no trial, includes outbound TCP/25).
 # Opt-in MAX: sudo bash fasty-guard.sh setup-max (also docker0 and br-* to selected uplinks).
-# Offline installation. Network access only for explicit update. New table only. All host apps using the selected uplinks.
+# Offline installation. Optional scheduled HTTPS checks for tracker names. New table only. All host apps using the selected uplinks.
 set -Eeuo pipefail
 export LC_ALL=C PATH=/usr/sbin:/usr/bin:/sbin:/bin
 umask 077
@@ -14,13 +14,13 @@ unit=fasty-guard.service
 unitfile=/etc/systemd/system/$unit
 tab=fasty_guard_v2
 tokenfile=/run/fasty-guard-v2.trial
-VERSION=2.5.0
+VERSION=2.6.0
 action=${1:-status}
 # Optional read-only check from a trusted SSH client. No discovery, no enrollment.
 # Place before Linux-specific initialization so macOS /bin/bash can use it too.
 if [[ $action == fleet ]]; then
   shift
-  [[ $# -ge 2 && ( $1 == max || $1 == plus || $1 == any || $1 == tls || $1 == current ) ]] || die 'Usage: fleet current|tls|max|plus|any user@host [alias ...]'
+  [[ $# -ge 2 && ( $1 == max || $1 == plus || $1 == any || $1 == tls || $1 == auto || $1 == current ) ]] || die 'Usage: fleet current|tls|auto|max|plus|any user@host [alias ...]'
   profile=$1
   shift
   for dest in "$@"; do
@@ -46,7 +46,7 @@ if [[ $action == fleet ]]; then
       *) return 1 ;;
     esac
     case "$profile" in
-      current|tls) [[ $version == "$VERSION" && $level == MAX && $tls_state != legacy &&
+      current|tls|auto) [[ $version == "$VERSION" && $level == MAX && $tls_state != legacy &&
                        ( $profile == current || $tls_state == on ) ]] ;;
       max) [[ $level == MAX ]] ;;
       plus) [[ $level == PLUS ]] ;;
@@ -69,7 +69,10 @@ if [[ $action == fleet ]]; then
   exit 0
 fi
 tmp=
-cleanup(){ if [[ -n $tmp ]]; then rm -f -- "$tmp"; fi; }
+cleanup(){
+  if [[ -n $tmp ]]; then rm -f -- "$tmp"; fi
+  if [[ -n ${feed_tmp:-} && $feed_tmp == /run/fasty-names.???????? ]]; then rm -rf -- "$feed_tmp"; fi
+}
 trap cleanup EXIT
 discover(){
   local routes dev
@@ -92,6 +95,7 @@ inventory(){
   fi
 }
 # Interactive control and read-only reports. No terminal libraries required.
+v250=6c84014843ca83b75a632b9affdf9b5f52ad0701e5670ce21124db599a820938
 v240=a8f12545f2cc389844cd58f60eb5321a99e18a9d107935e28ef161c5e86e36c3
 v230=aaadb189edcc8a1438bee73d133d765132b07bf1b09e8413a1df10acdc97c3b3
 v221=7898ef8b0e19672fc13fd11a156ce11f2689745941d57905c3ee99c30c9aa06e
@@ -146,18 +150,26 @@ howto(){
  sudo fasty-guard                 меню в интерактивном терминале
  sudo fasty-guard setup-max       MAX сразу, включая TCP/25 и выход docker0, br-*
  fasty-guard fleet current HOST ... MAX этой версии по SSH без изменения узлов
+ fasty-guard fleet auto HOST ...  проверка обновления списка на нодах
  fasty-guard fleet tls HOST ...   MAX текущей версии с включённым фильтром TLS
  fasty-guard fleet max HOST ...   проверка списка по SSH с рабочего компьютера
- sudo fasty-guard verify [max|tls|plus] проверка фильтра и автозапуска
+ sudo fasty-guard verify [max|tls|auto|plus] проверка фильтра и автозапуска
  sudo fasty-guard setup-plus      постоянный PLUS без пробы, весь VPS и TCP/25
  sudo fasty-guard status          режим и накопленные счётчики
  sudo fasty-guard monitor [1-60]  мониторинг, интервал в секундах
  sudo fasty-guard selftest        локальный тест MAX в отдельной сети без выхода в интернет
- sudo fasty-guard rollback-max    вернуть предыдущий MAX 2.3.0 или 2.4.0
+ sudo fasty-guard rollback-max    вернуть предыдущий MAX 2.3.0, 2.4.0 или 2.5.0
  fasty-guard xray-rules TAG [BLOCK]  вывести JSON для одного входа, без применения
  fasty-guard render-max DEVICE    только вывести проект таблицы для одного интерфейса
  sudo fasty-guard rollback        вернуть программу 2.1 после обновления в BLOCK
- sudo fasty-guard trackers list    точные имена TLS в локальном списке
+ sudo fasty-guard trackers list    имена списка TLS, даты, состояние
+ sudo fasty-guard trackers auto on|off  ежедневное обновление в MAX с TLS
+ sudo fasty-guard trackers preview  показать изменения без применения
+ sudo fasty-guard trackers sync     проверить список сейчас
+ sudo fasty-guard trackers allow HOST    исключить точное имя из TLS
+ sudo fasty-guard trackers unallow HOST  отменить исключение
+ sudo fasty-guard trackers rollback вернуть предыдущий список и выключить таймер
+ sudo fasty-guard verify auto       MAX, TLS, таймер и проверка за 48 ч
  sudo fasty-guard trackers on|off  MAX, фильтр TLS для этих имён на TCP/443
  sudo fasty-guard risks           сводка ожидающих TCP-подключений без адресов
  sudo fasty-guard doctor          проверка службы и активных правил
@@ -290,7 +302,8 @@ asjson(){
   local n comma=
   printf '{"version":"%s","time":%d,"mode":"%s","persistent":"%s","trial":%d,"remaining":%d,"matches":%d,"dropped":%d,"interfaces":[' "$VERSION" "$now" "$active" "$saved" "$trial_now" "$seconds_left" "$total" "$dropped"
   for n in "${ports[@]}"; do printf '%s"%s"' "$comma" "$n"; comma=,; done
-  printf '],"tls":"%s","counters":{' "$live_tls"
+  tracker_stats
+  printf '],"tls":"%s","trackers":{"domains":%d,"auto":"%s","checked":%d,"changed":%d,"pending_since":%d},"counters":{' "$live_tls" "$domain_count" "$auto_state" "$checked" "$changed" "$pending"
   comma=
   for n in "${names[@]}"; do printf '%s"%s":{"packets":%s,"bytes":%s}' "$comma" "$n" "${pkts[$n]}" "${octets[$n]}"; comma=,; done
   legacy
@@ -319,7 +332,9 @@ dashboard(){
   [[ $active != strong ]] || modecolour=$R
   host=$(uname -n); host=${host//[^a-zA-Z0-9._-]/}
   printf ' %s%s%s  %s  %s%s%s\n' "$modecolour" "${active^^}" "$Z" "${host:0:20}" "$D" "${ports[*]}" "$Z"
-  if [[ $active == max ]]; then printf ' Автономный режим  ·  TLS трекеров %s\n' "$live_tls"; fi
+  if [[ $active == max ]]; then
+    if [[ $live_tls == on ]]; then tracker_summary; else echo ' Автономный режим · TLS трекеров off'; fi
+  fi
   if ((trial_now)); then
     printf ' %sПроба • ~%02d:%02d → %s%s\n' "$Y" "$((seconds_left/60))" "$((seconds_left%60))" "$saved" "$Z"
   elif [[ $active != "$saved" ]]; then
@@ -447,6 +462,10 @@ doctor(){
   if "$ctl" check; then echo " ${G}OK${Z}  Проверка правил"; else bad=1; fi
   if [[ ${active:-} == max ]]; then
     echo " Точные имена TLS · $live_tls"
+    if [[ $live_tls == on ]]; then
+      tracker_summary
+      if [[ -f $root/auto ]] && ! auto_ready; then echo ' !! Проверьте таймер и журнал обновлений.'; bad=1; fi
+    fi
     if max_rules; then echo " ${G}OK${Z}  MAX · OUTPUT + FORWARD · правила сверены"
     else echo " ${R}!!${Z}  MAX · проверьте целостность активных правил"; bad=1; fi
   fi
@@ -484,7 +503,7 @@ menu(){
       printf ' A Аудит 10 мин P Тест PLUS\n 7 Сохранить PLUS   R TCP\n'
     fi
     printf ' %s8%s MAX   %sV%s Проверка защиты   %sT%s Самотест MAX\n' "$C" "$Z" "$C" "$Z" "$C" "$Z"
-    printf ' S Домены TLS · список и переключение\n'
+    printf ' S Домены TLS   U Автообновление   I Проверить список\n'
     printf ' %s›%s ' "$C" "$Z"
     read -rsn1 k || return 0
     printf '\n\e[?25h'
@@ -495,6 +514,13 @@ menu(){
       d|D) "$ctl" doctor || : ;;
       t|T) "$ctl" selftest || echo "!! Ошибка самотеста MAX" ;;
       v|V) "$ctl" verify || : ;;
+      i|I) "$ctl" trackers preview || : ;;
+      u|U)
+        label=on
+        if [[ -f $root/auto ]]; then label=off; fi
+        if prompt "Ежедневное обновление доменов TLS из GitHub → $label?" "$label"; then
+          "$ctl" trackers auto "$label" || echo 'Проверьте журнал.'
+        fi ;;
       s|S)
         "$ctl" trackers list
         if readstate && [[ $active == max && $trial_now == 0 ]]; then
@@ -565,25 +591,29 @@ max_hash(){
   printf '%s' "${sum%% *}"
 }
 max_rules(){
-  local kernel dev actual tls_hits=0
+  local marker='' actual tls_hits=0
   if [[ -e $root/tls ]]; then
     [[ $(get_value "$root/tls") == on && $live_tls == on ]] || return 1
-    tls_hits=$TLS_HITS
+    load_names || return 1
+    tls_hits=$((${#tracker_names[@]} * ${#sni_positions[@]}))
   else
     [[ $live_tls == off ]] || return 1
   fi
   [[ -s $stamp ]] || return 1
   actual=$(max_hash) || return 1
   [[ $actual =~ ^[0-9a-f]{64}$ && $actual == "$(get_value "$stamp")" ]] || return 1
-  kernel=$(nft -t list table inet "$tab") || return 1
-  [[ $kernel == *"hook output"* && $kernel == *"hook forward"* ]] || return 1
-  for dev in "${ports[@]}"; do
-    [[ $kernel == *"goto explicit_wire"* && $kernel == *"goto bridge_wire"* &&
-       $kernel == *"oifname \"$dev\" ct direction original goto mode_max"* &&
-       $kernel == *"oifname \"$dev\" ct direction original goto docker_egress"* ]] || return 1
-  done
-  [[ $kernel == *'iifname "docker0" goto routed_max'* && $kernel == *'iifname "br-*" goto routed_max'* ]] || return 1
-  awk -v tls_hits="$tls_hits" '
+  if [[ $live_tls == on ]]; then marker=$(list_id "${tracker_names[@]}") || return 1; fi
+  nft -t list table inet "$tab" | awk -v tls_hits="$tls_hits" -v marker="$marker" -v ports="${ports[*]}" '
+    /hook output/ {out=1}
+    /hook forward/ {fwd=1}
+    /goto explicit_wire/ {wire=1}
+    /goto bridge_wire/ {bridge=1}
+    /iifname "docker0" goto routed_max/ {docker=1}
+    /iifname "br-\*" goto routed_max/ {br=1}
+    $1=="chain" && $2==marker {found=1}
+    $1=="oifname" && $3=="ct" && $4=="direction" && $5=="original" && $6=="goto" {
+      dev=$2;gsub(/"/,"",dev); route[dev,$7]=1
+    }
     $NF=="drop" && $(NF-2)=="name" {name=$(NF-1);gsub(/"/,"",name); hits[name]++}
     END {
       ok=(hits["dht_query"]==3 && hits["http_extra"]==33 && hits["http_tracker"]==22 &&
@@ -594,8 +624,11 @@ max_rules(){
           hits["untracked_bt"]==16 && hits["announce_id"]==1 && hits["http_alias"]==99 && hits["http_key"]==44 &&
           hits["dht_order"]==137 && hits["utp_ext"]==37 && hits["announce_alt"]==4 &&
           hits["http_query"]==66 && hits["tls_tracker"]==tls_hits)
+      ok=ok && out && fwd && wire && bridge && docker && br && (marker=="" || found)
+      n=split(ports,devs," ")
+      for (i=1;i<=n;i++) if (!route[devs[i],"mode_max"] || !route[devs[i],"docker_egress"]) ok=0
       exit !ok
-    }' <<<"$kernel"
+    }'
 }
 ready(){
   if [[ $1 == plus ]]; then plus_ready; return; fi
@@ -603,8 +636,10 @@ ready(){
 }
 verify(){
   local want=${1:-} routes require_tls=0
+  local require_auto=0
+  if [[ $want == auto ]]; then require_auto=1; want=tls; fi
   if [[ $want == tls ]]; then require_tls=1; want=max; fi
-  [[ -z $want || $want == plus || $want == max ]] || die 'Usage: verify [max|tls|plus]'
+  [[ -z $want || $want == plus || $want == max ]] || die 'Usage: verify [max|tls|auto|plus]'
   if ! systemctl is-active --quiet "$unit" || ! systemctl is-enabled --quiet "$unit"; then
     die 'Service inactive or autostart disabled.'
   fi
@@ -615,7 +650,9 @@ verify(){
   routes=$(discover) || die 'Cannot read default routes.'
   [[ $routes == "$(get_value "$root/devices")" ]] || die 'Default route changed.'
   if ((require_tls)) && [[ $live_tls != on ]]; then die 'TLS tracker filter is off.'; fi
+  if ((require_auto)) && ! auto_ready; then die 'Check timer or last successful tracker refresh (48h).'; fi
   ready "$want" || die "Cannot verify $want rules. Run doctor."
+  if ((require_auto)); then tracker_summary; fi
   printf 'OK  %s  %s  persistent=%s  trial=0  counters=%s  filter=standalone  tls=%s  version=%s\n' "$(uname -n)" "${active^^}" "$saved" "${#names[@]}" "$live_tls" "$VERSION"
 }
 # No invocation of the legacy doctor/verify commands, which require an
@@ -702,7 +739,12 @@ switch_max(){
 migrate_max(){
   local bk=$root/max-230
   if [[ $current == "$v240" ]]; then bk=$root/max-240; fi
-  legacy_max_ok "$current" || die 'Previous MAX is not healthy. Check service, uplinks and rules before upgrading.'
+  if [[ $current == "$v250" ]]; then
+    bk=$root/max-250
+    "$ctl" verify max
+  else
+    legacy_max_ok "$current" || die 'Previous MAX is not healthy. Check service, uplinks and rules before upgrading.'
+  fi
   if [[ ! -e $bk && ! -L $bk ]]; then
     tmp=$(mktemp "$root/.backup.XXXXXXXX")
     install -m 0700 "$ctl" "$tmp"
@@ -717,11 +759,14 @@ rollback_max(){
   flock -n 8 || die 'Busy.'
   local bk=$root/max-230 target=$v230
   if [[ -e $root/max-240 ]]; then bk=$root/max-240; target=$v240; fi
+  if [[ -e $root/max-250 ]]; then bk=$root/max-250; target=$v250; fi
   [[ $self == "$ctl" && -f $bk && ! -L $bk && $(digest "$bk") == "$target" ]] || die 'No verified MAX backup.'
   [[ ! -e $root/tls ]] || die 'Run fasty-guard trackers off before legacy rollback.'
+  [[ ! -e $root/auto ]] || die 'Disable tracker auto refresh before rollback.'
   "$BASH" "$bk" check
   switch_max "$ctl" "$bk" "$(digest "$ctl")" "$target"
   rm -f "$bk"
+  remove_lists
 }
 
 
@@ -742,10 +787,10 @@ deploy(){
     new=$(digest "$self")
     if [[ $current == "$new" ]]; then
       echo "Уже установлена версия $VERSION. Правила не изменены."
-    elif [[ $current == "$baseline" || $current == "$stable" || $current == "$v220" || $current == "$v221" || $current == "$v230" || $current == "$v240" ]]; then
+    elif [[ $current == "$baseline" || $current == "$stable" || $current == "$v220" || $current == "$v221" || $current == "$v230" || $current == "$v240" || $current == "$v250" ]]; then
       [[ ! -e $tokenfile || $action == setup-plus || $action == setup-max ]] || die 'Wait for trial to finish.'
       if [[ ! -f $unitfile ]] || ! grep -Fqx "ExecStart=$ctl load" "$unitfile"; then die 'Unexpected service file.'; fi
-      if [[ ( $current == "$v230" || $current == "$v240" ) && $(get_value "$root/mode") == max ]]; then
+      if [[ ( $current == "$v230" || $current == "$v240" || $current == "$v250" ) && $(get_value "$root/mode") == max ]]; then
         [[ $action == setup-max ]] || die 'For an installed legacy MAX run the new file with setup-max.'
         "$BASH" "$self" selftest
         "$BASH" "$self" check
@@ -756,7 +801,7 @@ deploy(){
       "$BASH" "$self" doctor
       exec 9>/run/fasty-guard-v2.lock
       flock -w 10 9 || die 'Busy.'
-      if [[ ( $current == "$v230" || $current == "$v240" ) && $(get_value "$root/mode") == max ]]; then die 'State changed. Retry.'; fi
+      if [[ ( $current == "$v230" || $current == "$v240" || $current == "$v250" ) && $(get_value "$root/mode") == max ]]; then die 'State changed. Retry.'; fi
       [[ ( ! -e $tokenfile || $action == setup-plus || $action == setup-max ) && $(digest "$ctl") == "$current" ]] || die 'State changed. Retry later.'
       tmp=$(mktemp /usr/local/sbin/.fasty-guard.XXXXXXXX)
       install -m 0750 "$self" "$tmp"
@@ -788,7 +833,7 @@ revert_controller(){
   flock -n 8 || die 'Busy.'
   exec 9>/run/fasty-guard-v2.lock
   flock -w 10 9 || die 'Busy.'
-  [[ ! -e $root/max-230 && ! -e $root/max-240 && ! -e $root/tls ]] || die "Use rollback-max for a MAX backup."
+  [[ ! -e $root/max-230 && ! -e $root/max-240 && ! -e $root/max-250 && ! -e $root/tls && ! -e $root/auto ]] || die "Use rollback-max for a MAX backup."
   [[ $self == "$ctl" && -f $root/previous && ! -L $root/previous && $(digest "$root/previous") == "$stable" ]] || die 'Verified 2.1.0 backup not found.'
   if [[ ! -e $tokenfile ]] && readstate && [[ $active == block && $saved == block ]]; then :; else die 'First run sudo fasty-guard block.'; fi
   tmp=$(mktemp /usr/local/sbin/.fasty-guard.XXXXXXXX)
@@ -798,6 +843,7 @@ revert_controller(){
   mv -fT "$tmp" "$ctl"
   tmp=
   rm -f "$root/previous"
+  remove_lists
   "$ctl" version
 }
 upgrade(){
@@ -1046,67 +1092,432 @@ other_queries(){
 }
 
 # Exact, case-sensitive SNI for a bounded set of ClientHello layouts.
-# Opt-in only. This is a hostname policy, NOT proof of torrent traffic.
-# No DNS requests, mutable feeds, address lists or TLS interception.
-tracker_names=(tracker.aburaya.live tracker.pmman.tech tracker.nekomi.cn tracker.gcrenwp.top
-               tracker.7471.top tracker.zhuqiy.com tracker.foreverpirates.co open.ftorrent.com)
-tls_suites=(6 8 28 30 32 34 36 38 40 54 56 58 60 62 64 66)
+# Names are strictly validated before compiling. No DNS, IP lists or TLS interception.
+builtin_names=(open.ftorrent.com tracker.7471.top tracker.aburaya.live tracker.foreverpirates.co
+               tracker.gcrenwp.top tracker.nekomi.cn tracker.pmman.tech tracker.zhuqiy.com)
+tracker_names=("${builtin_names[@]}")
 tls_mode=off
-TLS_HITS=736
-tls_rules(){
-  local w pos sl n off idx ext header hex match host len enc
-  local -A offsets=() seen=() code=()
-  # Encode SNI extension type, extension length, list length, host_name
-  # type and exact name length, followed by every byte of the hostname.
+# Transport-relative byte offsets, including SNI after a recognized first
+# extension. The last literal starts at most at byte 221+32 (uint8 on 5.15).
+sni_offsets(){
+  local i
+  for ((i=72;i<=218;i+=2)); do echo "$i"; done
+  for ((i=77;i<=221;i+=2)); do echo "$i"; done
+}
+mapfile -t sni_positions < <(sni_offsets)
+list_id(){
+  local sum
+  sum=$(printf '%s\n' "$@" | sha256sum) || return 1
+  printf 'fg_names_%s' "${sum:0:32}"
+}
+sni_rules(){
+  local at host header hex match len previous=${1:-} marker
+  local -A code=()
+  marker=$(list_id "${tracker_names[@]}") || return 1
+  if [[ -n $previous ]]; then echo "delete chain inet $tab $previous"; fi
+  if [[ -n $previous ]]; then chain "$marker"; fi
   for host in "${tracker_names[@]}"; do
     len=${#host}
     printf -v header '0000%04x%04x00%04x' "$((len+5))" "$((len+3))" "$len"
     hexstr "$host"; code[$host]="$header$hex"
   done
-  echo "add counter inet $tab tls_tracker"
-  for w in 8 5; do
-    pos=$((w*32))
-    chain "hello_$w"
-    # First handshake in this segment, TLS record v3.1..3.3, legacy v3.3.
-    rule "tcp_$w" "tcp dport 443 @th,$pos,16 0x1603 @th,$((pos+16)),8 >= 1 @th,$((pos+16)),8 <= 3 @th,$((pos+24)),16 >= 80 @th,$((pos+40)),16 0x0100 @th,$((pos+72)),16 0x0303 goto hello_$w"
-    for sl in 0 32; do
-      idx=$((pos+352+sl*8))
-      chain "suites_${w}_$sl"
-      rule "hello_$w" "@th,$((pos+344)),8 $sl goto suites_${w}_$sl"
-      for n in "${tls_suites[@]}"; do
-        off=$((idx+48+8*n))
-        if [[ ! -v offsets[$off] ]]; then
-          offsets[$off]=1
-          chain "ext_$off"
-          # SNI first, or after a zero-length renegotiated_connection.
-          for ext in "$off" "$((off+40))"; do
-            if [[ ! -v seen[$ext] ]]; then
-              seen[$ext]=1
-              chain "sni_$ext"
-              for host in "${tracker_names[@]}"; do
-                enc=${code[$host]}
-                literal "$ext" "$enc"
-                rule "sni_$ext" "$match counter name tls_tracker drop"
-              done
-            fi
-          done
-          rule "ext_$off" "@th,$((off-32)),16 != 0x0100 return"
-          rule "ext_$off" "@th,$((off-16)),16 < 24 return"
-          rule "ext_$off" "@th,$off,16 0 goto sni_$off"
-          rule "ext_$off" "@th,$off,40 0xff01000100 goto sni_$((off+40))"
-        fi
-        rule "suites_${w}_$sl" "@th,$idx,16 $n goto ext_$off"
-      done
+  for at in "${sni_positions[@]}"; do
+    if [[ -n $previous ]]; then
+      echo "flush chain inet $tab sni_$at"
+    else
+      chain "sni_$at"
+    fi
+    for host in "${tracker_names[@]}"; do
+      literal "$((at*8))" "${code[$host]}"
+      rule "sni_$at" "$match counter name tls_tracker drop"
     done
   done
 }
-tracker_list(){
-  printf '%s\n' "${tracker_names[@]}"
-  echo 'Только указанные имена на TCP/443. На этих именах могут перестать работать и обычные сайты.'
-  if [[ $EUID == 0 ]] && readstate; then echo "Активный фильтр TLS · $live_tls"; fi
-  echo 'MAX · sudo fasty-guard trackers on  /  sudo fasty-guard trackers off'
+tls_rules(){
+  local w pos sl n off idx at
+  echo "add counter inet $tab tls_tracker"
+  sni_rules
+  # Only branch to a name comparison at a validated extension boundary.
+  # Exact empty extended_master_secret, renegotiation_info, or TLS 1.3 only.
+  for ((at=72;at<=214;at+=2)); do
+    off=$((at*8))
+    chain "ext_$at"
+    rule "ext_$at" "@th,$((off-32)),16 != 0x0100 return"
+    rule "ext_$at" "@th,$((off-16)),16 < 37 return"
+    rule "ext_$at" "@th,$off,16 0 goto sni_$at"
+    rule "ext_$at" "@th,$((off-16)),16 >= 41 @th,$off,32 0x00170000 goto sni_$((at+4))"
+    rule "ext_$at" "@th,$((off-16)),16 >= 42 @th,$off,40 0xff01000100 goto sni_$((at+5))"
+    rule "ext_$at" "@th,$((off-16)),16 >= 44 @th,$off,56 0x002b0003020304 goto sni_$((at+7))"
+  done
+  # Session ID 0/32, all standard even suite-list lengths from 2 to 72.
+  # Equal offsets share a chain across different TCP header sizes.
+  for ((idx=64;idx<=136;idx+=4)); do
+    chain "suites_$idx"
+    for ((n=2;n<=72;n+=2)); do
+      rule "suites_$idx" "@th,$((idx*8)),16 $n goto ext_$((idx+6+n))"
+    done
+  done
+  for w in 8 5 6 7 9 10 11 12 13 14 15; do
+    pos=$((w*32))
+    chain "hello_$w"
+    rule "tcp_$w" "tcp dport 443 @th,$pos,16 0x1603 @th,$((pos+16)),8 >= 1 @th,$((pos+16)),8 <= 3 @th,$((pos+24)),16 >= 84 @th,$((pos+40)),16 0x0100 @th,$((pos+56)),16 >= 80 @th,$((pos+72)),16 0x0303 goto hello_$w"
+    for sl in 0 32; do
+      rule "hello_$w" "@th,$((pos+344)),8 $sl goto suites_$((w*4+44+sl))"
+    done
+  done
+  chain "$(list_id "${tracker_names[@]}")"
 }
 
+# Automatic updates are data only. Remote names never become commands, URLs,
+# paths, DNS queries or nft identifiers. No downloads in load / boot / verify.
+timer=fasty-guard-trackers.timer
+feed_unit=fasty-guard-trackers.service
+fg_unit_dir=/etc/systemd/system
+feed_tmp=
+valid_host(){
+  local host=$1
+  [[ ${#host} -le 28 && ( $host == open.ftorrent.com ||
+     $host =~ ^tracker[0-9]?\.[a-z0-9]([a-z0-9-]*[a-z0-9])?\.[a-z]{2,12}$ ) ]] || return 1
+  case "$host" in
+    *.local|*.test|*.invalid|*.example|*.localhost|*.internal|*.onion|*.arpa|*.lan|*.home|*.corp|*.github.io|*.pages.dev|*.duckdns.org|*.workers.dev|*.vercel.app|*.netlify.app|*.blogspot.com|*.cloudfront.net|*.appspot.com|*.herokuapp.com|*.azurewebsites.net|*.amazonaws.com|*.co.uk|*.com.au|*.com.br|*.com.cn|*.co.jp|*.co.in|*.org.uk|*.eu.org) return 1 ;;
+  esac
+}
+text_file(){
+  local bytes bad
+  [[ -f $1 && ! -L $1 ]] || return 1
+  bytes=$(stat -c %s "$1") || return 1
+  ((bytes>0 && bytes<=$2)) || return 1
+  bad=$(tr -d '\012\015\040-\176' <"$1" | wc -c) || return 1
+  ((bad==0))
+}
+valid_list(){
+  local h last_host='' lines=0
+  text_file "$1" 2048 || return 1
+  while IFS= read -r h || [[ -n $h ]]; do
+    valid_host "$h" && [[ $h > $last_host ]] || return 1
+    last_host=$h; lines=$((lines+1))
+  done <"$1"
+  ((lines>=1 && lines<=$2))
+}
+load_names(){
+  tracker_names=("${builtin_names[@]}")
+  if [[ -e $root/names || -L $root/names ]]; then
+    valid_list "$root/names" 16 || return 1
+    mapfile -t tracker_names <"$root/names" || return 1
+  fi
+}
+read_epoch(){
+  local t
+  t=$(get_value "$1")
+  if [[ $t =~ ^[1-9][0-9]{9}$ ]]; then printf '%s' "$t"; else echo 0; fi
+}
+tracker_stats(){
+  auto_state=off
+  if [[ -f $root/auto ]]; then auto_state=on; fi
+  checked=$(read_epoch "$root/checked")
+  changed=$(read_epoch "$root/changed")
+  pending=$(read_epoch "$root/pending-since")
+  domain_count=0
+  if [[ $live_tls == on ]]; then
+    if load_names; then domain_count=${#tracker_names[@]}; else domain_count=-1; fi
+  fi
+}
+stamp_text(){
+  if [[ $1 == 0 ]]; then echo '—'; else date -u -d "@$1" '+%d.%m.%Y %H:%M UTC'; fi
+}
+tracker_summary(){
+  tracker_stats
+  echo " TLS · доменов $domain_count · авто $auto_state · проверка $(stamp_text "$checked")"
+  if [[ $changed != 0 ]]; then echo " Список изменён $(stamp_text "$changed")"; fi
+  if [[ $pending != 0 ]]; then echo " Изменения ждут подтверждения с $(stamp_text "$pending")"; fi
+  if [[ $auto_state == on ]] && ((checked==0 || $(date +%s)-checked>172800)); then
+    echo ' !! Нет успешной проверки за 48 ч. См. fasty-guard logs.'
+  fi
+}
+tracker_list(){
+  if [[ $EUID == 0 && -f $root/mode ]]; then
+    load_names || die 'Invalid tracker cache.'
+    if readstate; then echo "Активный фильтр TLS · $live_tls"; tracker_summary; else echo 'Нет данных о состоянии фильтра.'; fi
+  else echo 'Встроенные имена. Для текущего списка выполните sudo fasty-guard trackers list.'; fi
+  printf '%s\n' "${tracker_names[@]}"
+  if [[ $EUID == 0 && -s $root/allowed ]] && valid_list "$root/allowed" 48; then sed 's/^/Исключение · /' "$root/allowed"; fi
+  echo 'Только указанные имена на TCP/443. На этих именах могут перестать работать и обычные сайты.'
+  echo 'MAX · sudo fasty-guard trackers on|off · trackers auto on|off · trackers preview'
+}
+workdir(){
+  if [[ -z $feed_tmp ]]; then feed_tmp=$(mktemp -d /run/fasty-names.XXXXXXXX); fi
+}
+# Limit streamed bytes even with older curl and no Content-Length. Do not
+# follow redirects. A successful response must contain the entire object.
+fetch_data(){
+  local url=$1 file=$2 code
+  (ulimit -f 256
+   code=$(curl -q -fsS --proto '=https' --connect-timeout 6 --max-time 18 \
+     --max-filesize 131072 -w '%{http_code}' -o "$file" "$url") || exit 1
+   [[ $code == 200 ]]) && text_file "$file" 131072
+}
+parse_feed(){
+  # Ignore unrelated schemes and nonstandard ports. Require enough complete
+  # HTTPS announces even when a mixed feed has many unrelated valid lines.
+  awk -v mixed="$2" '
+    { sub(/\r$/,"") }
+    length($0)==0 { next }
+    length($0)>512 || $0 !~ /^(https?|udp|wss?):\/\/[^[:space:]]+$/ { exit 1 }
+    !mixed && $0 !~ /^https:\/\// { exit 1 }
+    /^https:\/\/[a-zA-Z0-9.-]+(:443)?\/announce$/ {
+      sub(/^https:\/\//,""); sub(/(:443)?\/announce$/,""); print tolower($0)
+    }' "$1" | sort -u >"$3" || return 1
+  [[ $(wc -l <"$3") -ge 5 ]]
+}
+fetch_lists(){
+  local base=https://raw.githubusercontent.com d=$feed_tmp
+  fetch_data "$base/$REPO/main/trackers.txt" "$d/policy" || die 'Cannot download tracker catalog. Rules unchanged.'
+  [[ $(head -1 "$d/policy") == fasty-trackers-v1 && $(tail -1 "$d/policy") == end ]] || die 'Bad catalog format.'
+  sed '1d;$d' "$d/policy" >"$d/approved"
+  valid_list "$d/approved" 48 || die 'Rejected catalog. Check allowed host format and order.'
+  if ! fetch_data "$base/ngosang/trackerslist/master/trackers_all_https.txt" "$d/a" ||
+     ! parse_feed "$d/a" 0 "$d/first"; then die 'Invalid or unavailable HTTPS list (ngosang). Rules unchanged.'; fi
+  if ! fetch_data "$base/XIU2/TrackersListCollection/master/all.txt" "$d/b" ||
+     ! parse_feed "$d/b" 1 "$d/second"; then die 'Invalid or unavailable mixed list (XIU2). Rules unchanged.'; fi
+  comm -12 "$d/first" "$d/second" >"$d/both"
+  comm -12 "$d/approved" "$d/both" >"$d/proposed"
+  if ! valid_list "$d/proposed" 16 || [[ $(wc -l <"$d/proposed") -lt 5 ]]; then die 'Suspicious list size. Rules unchanged.'; fi
+}
+allowed_file(){
+  : >"$feed_tmp/allowed"
+  if [[ -e $root/allowed || -L $root/allowed ]]; then
+    valid_list "$root/allowed" 48 || die 'Bad local exceptions. Check /etc/fasty-guard/allowed.'
+    cat "$root/allowed" >"$feed_tmp/allowed"
+  fi
+}
+save_file(){
+  install -m 0600 "$1" "$2.new" && mv -fT "$2.new" "$2"
+}
+save_time(){
+  date +%s >"$1.new" && mv -fT "$1.new" "$1"
+}
+clear_pending(){
+  rm -f -- "$root/pending" "$root/pending-since"
+}
+# Replace only the named SNI chains in one nft transaction. All counters,
+# conntrack-based sets and non-TLS rules are preserved. Prepare a reverse
+# batch and a disk snapshot before making any change.
+apply_names(){
+  local d=$feed_tmp old_id new_id
+  local -a before=("${tracker_names[@]}")
+  valid_list "$1" 16 || die 'Invalid candidate.'
+  mapfile -t tracker_names <"$1"
+  old_id=$(list_id "${before[@]}")
+  new_id=$(list_id "${tracker_names[@]}")
+  if [[ $old_id == "$new_id" ]]; then echo 'Список не изменился.'; return 0; fi
+  sni_rules "$old_id" >"$d/forward"
+  tracker_names=("${before[@]}")
+  sni_rules "$new_id" >"$d/reverse"
+  printf '%s\n' "${before[@]}" >"$d/old"
+  nft -c -f "$d/forward" || die 'Rejected by nft. Rules unchanged.'
+  [[ $(max_hash) == "$(cat "$stamp")" ]] || die 'Concurrent firewall changes. Aborted.'
+  install -m 0600 "$1" "$root/names.new"
+  install -m 0600 "$d/old" "$root/previous-names.new"
+  install -m 0600 "$stamp" "$d/hash"
+  # shellcheck disable=SC2317
+  restore_names(){
+    trap - EXIT INT TERM HUP
+    set +e
+    if [[ $(max_hash) != "$(cat "$feed_tmp/hash")" ]]; then
+      nft -f "$feed_tmp/reverse"
+    fi
+    if save_file "$feed_tmp/old" "$root/names" && save_file "$feed_tmp/hash" "$stamp" &&
+       [[ $(max_hash) == "$(cat "$stamp")" ]]; then
+      echo 'Restored previous TLS list.' >&2
+    else echo 'RESTORE FAILED. Run fasty-guard verify tls immediately.' >&2; fi
+    rm -f "$root/names.new" "$root/previous-names.new"
+    cleanup
+    exit 1
+  }
+  trap restore_names EXIT
+  trap 'exit 1' INT TERM HUP
+  nft -f "$d/forward"
+  mv -fT "$root/names.new" "$root/names"
+  max_hash >"$stamp.new"
+  mv -fT "$stamp.new" "$stamp"
+  verify tls
+  mv -fT "$root/previous-names.new" "$root/previous-names"
+  trap cleanup EXIT
+  trap - INT TERM HUP
+  save_time "$root/changed"
+  echo "Обновлены только правила TLS · доменов ${#tracker_names[@]} · счётчики сохранены."
+}
+sync_names(){
+  local d=$feed_tmp since now_ts
+  allowed_file
+  comm -23 "$d/proposed" "$d/allowed" >"$d/next"
+  valid_list "$d/next" 16 || die 'No eligible hosts.'
+  printf '%s\n' "${tracker_names[@]}" >"$d/current"
+  comm -13 "$d/current" "$d/next" >"$d/add"
+  comm -23 "$d/current" "$d/next" >"$d/delete"
+  sed 's/^/+ /' "$d/add"; sed 's/^/- /' "$d/delete"
+  [[ $(wc -l <"$d/add") -le 2 && $(wc -l <"$d/delete") -le 2 ]] || die 'Change exceeds safety limit (2 additions or removals). Rules unchanged.'
+  if [[ $2 == preview ]]; then echo 'Предпросмотр. Ничего не изменено.'; return; fi
+  if [[ ! -s $d/add && ! -s $d/delete ]]; then
+    clear_pending
+    echo 'Список актуален. Счётчики сохранены.'
+  else
+    since=$(read_epoch "$root/pending-since")
+    now_ts=$(date +%s)
+    if [[ ! -f $root/pending || $(digest "$root/pending") != "$(digest "$d/next")" ]] ||
+       ((since==0 || now_ts<since || now_ts-since>259200)); then
+      clear_pending
+      save_file "$d/next" "$root/pending"
+      save_time "$root/pending-since"
+      echo 'Новый список ожидает повторной проверки через 12–72 ч. Правила сохранены.'
+    elif ((now_ts-since<43200)); then
+      echo 'С момента первой проверки прошло менее 12 ч. Правила сохранены.'
+    else
+      apply_names "$d/next"
+      clear_pending
+    fi
+  fi
+  save_time "$root/checked"
+  tracker_summary
+}
+
+timer_owned(){
+  [[ -f $fg_unit_dir/$1 && ! -L $fg_unit_dir/$1 && $(head -1 "$fg_unit_dir/$1") == '# Fasty Guard v2 tracker updater' ]]
+}
+auto_stop(){
+  local f
+  for f in "$timer" "$feed_unit"; do
+    if [[ -e $fg_unit_dir/$f || -L $fg_unit_dir/$f ]]; then
+      timer_owned "$f" || die "Unrecognized unit $f. Check its owner."
+    fi
+  done
+  rm -f "$root/auto"
+  if [[ -f $fg_unit_dir/$timer ]]; then systemctl disable --now "$timer"; fi
+  if [[ -f $fg_unit_dir/$timer || -f $fg_unit_dir/$feed_unit ]]; then
+    rm -f "$fg_unit_dir/$timer" "$fg_unit_dir/$feed_unit"
+    systemctl daemon-reload
+  fi
+  clear_pending
+}
+auto_start(){
+  local f
+  command -v curl >/dev/null || die 'Install curl and ca-certificates.'
+  workdir
+  cat >"$feed_tmp/$feed_unit" <<'SERVICE'
+# Fasty Guard v2 tracker updater
+[Unit]
+Description=Fasty Guard tracker list refresh
+After=network-online.target fasty-guard.service
+Wants=network-online.target
+ConditionPathExists=/etc/fasty-guard/auto
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/fasty-guard trackers scheduled
+TimeoutStartSec=240
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=full
+ReadWritePaths=/etc/fasty-guard
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+UMask=0077
+SERVICE
+  cat >"$feed_tmp/$timer" <<'TIMER'
+# Fasty Guard v2 tracker updater
+[Unit]
+Description=Daily Fasty Guard tracker list check
+
+[Timer]
+OnCalendar=*-*-* 04:00:00 UTC
+RandomizedDelaySec=45m
+Persistent=true
+Unit=fasty-guard-trackers.service
+
+[Install]
+WantedBy=timers.target
+TIMER
+  for f in "$feed_unit" "$timer"; do
+    if [[ -e $fg_unit_dir/$f || -L $fg_unit_dir/$f ]]; then
+      timer_owned "$f" || die "Refusing to overwrite $f."
+    else
+      [[ $(systemctl show -p LoadState --value "$f") == not-found ]] || die "Conflicting unit $f."
+    fi
+  done
+  for f in "$feed_unit" "$timer"; do
+    install -m 0644 "$feed_tmp/$f" "$fg_unit_dir/$f.new"
+    mv -fT "$fg_unit_dir/$f.new" "$fg_unit_dir/$f"
+  done
+  systemctl daemon-reload
+  echo on >"$root/auto"
+  if ! systemctl enable --now "$timer" || ! systemctl is-active --quiet "$timer"; then
+    auto_stop
+    die 'Cannot start timer. Filter unchanged.'
+  fi
+  echo 'Автообновление включено · ежедневно 04:00–04:45 UTC. Первая проверка сейчас.'
+}
+auto_ready(){
+  local last now_ts
+  [[ -f $root/auto ]] && timer_owned "$timer" && timer_owned "$feed_unit" &&
+    systemctl is-active --quiet "$timer" && systemctl is-enabled --quiet "$timer" || return 1
+  last=$(read_epoch "$root/checked")
+  now_ts=$(date +%s)
+  ((last>0 && last<=now_ts && now_ts-last<=172800))
+}
+name_command(){
+  local d=$feed_tmp host=${3:-}
+  case "$2" in
+    auto)
+      if [[ $3 == off ]]; then auto_stop; echo 'Автообновление выключено. Текущий список сохранён.'; return; fi
+      verify tls
+      auto_start
+      exec 9>&-
+      "$ctl" trackers sync
+      return ;;
+    scheduled)
+      [[ -f $root/auto && $tls_mode == on && $persistent == max && ! -e $tokenfile ]] || return 0 ;;
+  esac
+  verify tls
+  case "$2" in
+    scheduled|sync|preview) sync_names "$@" ;;
+    rollback)
+      valid_list "$root/previous-names" 16 || die 'No previous TLS list.'
+      allowed_file
+      comm -23 "$root/previous-names" "$d/allowed" >"$d/next"
+      valid_list "$d/next" 16 || die 'Previous list empty after local exceptions.'
+      auto_stop
+      apply_names "$d/next"
+      rm -f "$root/checked"
+      echo 'Автообновление выключено. Локальные исключения сохранены.' ;;
+    allow|unallow)
+      valid_host "$host" || die 'Use a single exact tracker hostname.'
+      allowed_file
+      printf '%s\n' "$host" >"$d/one"
+      if [[ $2 == allow ]]; then
+        sort -u "$d/allowed" "$d/one" >"$d/new_allowed"
+        valid_list "$d/new_allowed" 48 || die 'Too many local exceptions.'
+        printf '%s\n' "${tracker_names[@]}" >"$d/current"
+        comm -23 "$d/current" "$d/new_allowed" >"$d/next"
+        valid_list "$d/next" 16 || die 'To disable all tracker names use trackers off.'
+        save_file "$d/new_allowed" "$root/allowed"
+        apply_names "$d/next"
+        echo "Исключение сохранено · $host"
+      else
+        comm -23 "$d/allowed" "$d/one" >"$d/new_allowed"
+        if [[ -s $d/new_allowed ]]; then save_file "$d/new_allowed" "$root/allowed"; else rm -f "$root/allowed"; fi
+        echo 'Исключение снято. Добавление имени требует обычных двух проверок.'
+      fi
+      clear_pending ;;
+    *) die 'Invalid subcommand.' ;;
+  esac
+}
+
+remove_lists(){
+  local f
+  for f in names previous-names allowed pending pending-since checked changed auto; do
+    rm -f -- "$root/$f" "$root/$f.new"
+  done
+}
 build(){
   local dev w pos rest pre slot next extra='' dht=udp_scan
   case "$mode" in audit) extra='return' ;; plus|max) extra=drop ;; esac
@@ -1403,8 +1814,12 @@ case "$action" in
   help|-h|--help) howto; exit 0 ;;
   xray-rules) shift; export_xray "$@"; exit 0 ;;
   trackers)
-    [[ $# == 2 && ( $2 == list || $2 == on || $2 == off ) ]] || die 'Usage: trackers list|on|off'
-    if [[ $2 == list ]]; then tracker_list; exit 0; fi ;;
+    case "${2:-}/$#" in
+      list/2) tracker_list; exit 0 ;;
+      on/2|off/2|preview/2|sync/2|scheduled/2|rollback/2|allow/3|unallow/3) ;;
+      auto/3) [[ $3 == on || $3 == off ]] || die 'Use trackers auto on|off.' ;;
+      *) die 'Usage: trackers list|on|off|preview|sync|auto on|off|allow HOST|unallow HOST|rollback' ;;
+    esac ;;
   render-max)
     if [[ $# == 3 && $3 == --tls ]]; then tls_mode=on
     elif [[ $# != 2 ]]; then die 'Usage: render-max DEVICE [--tls]'; fi
@@ -1430,9 +1845,9 @@ case "$action" in
   risks) risks; exit 0 ;;
   rollback-max) rollback_max; exit 0 ;;
   rollback) revert_controller; exit 0 ;;
-  logs) exec journalctl -u "$unit" -n 25 --no-pager -o short-iso ;;
+  logs) exec journalctl -u "$unit" -u "$feed_unit" -n 25 --no-pager -o short-iso ;;
   doctor) doctor; exit $? ;;
-  verify) [[ $# -le 2 ]] || die 'Usage: verify [max|tls|plus]'; verify "${2:-}"; exit 0 ;;
+  verify) [[ $# -le 2 ]] || die 'Usage: verify [max|tls|auto|plus]'; verify "${2:-}"; exit 0 ;;
   update) upgrade "${2:-}"; exit 0 ;;
 esac
 if [[ $action == install ]]; then
@@ -1509,8 +1924,11 @@ fi
 [[ -d $root && -f $root/mode && -f $root/devices && -f $ctl ]] || die 'Not installed. Run sudo bash fasty-guard.sh install'
 if [[ $action == remove ]]; then
   if [[ ! -f $unitfile ]] || ! grep -Fqx "ExecStart=$ctl load" "$unitfile"; then die 'Unexpected service file.'; fi
+  if [[ -e $root/auto ]] || timer_owned "$timer" || timer_owned "$feed_unit"; then auto_stop; fi
   systemctl disable --now "$unit"
   "$ctl" unload
+  remove_lists
+  if [[ -f $root/max-250 && ! -L $root/max-250 && $(digest "$root/max-250") == "$v250" ]]; then rm -f "$root/max-250"; fi
   if [[ -f $root/previous && ! -L $root/previous && $(digest "$root/previous") == "$stable" ]]; then rm -f "$root/previous"; fi
   if [[ -f $root/max-230 && ! -L $root/max-230 && $(digest "$root/max-230") == "$v230" ]]; then rm -f "$root/max-230"; fi
   if [[ -f $root/max-240 && ! -L $root/max-240 && $(digest "$root/max-240") == "$v240" ]]; then rm -f "$root/max-240"; fi
@@ -1519,6 +1937,22 @@ if [[ $action == remove ]]; then
   systemctl daemon-reload
   echo 'Removed fasty-guard only.'
   exit 0
+fi
+if [[ $action == trackers ]]; then
+  [[ $self == "$ctl" ]] || die 'Use the installed fasty-guard command.'
+  case "$2" in
+    preview|sync|scheduled)
+      if [[ $2 == scheduled && ( ! -f $root/auto || -e $tokenfile ) ]]; then exit 0; fi
+      [[ -f $root/tls && $(get_value "$root/mode") == max ]] || die 'Enable the TLS tracker filter in permanent MAX first.'
+      # Fetch outside the rule lock. Re-check the controller and enabled
+      # state under lock before applying anything.
+      exec 7>/run/fasty-guard-feed.lock
+      flock -w 5 7 || die 'Tracker check already running.'
+      owner_sha=$(digest "$ctl")
+      workdir
+      fetch_lists ;;
+    rollback|allow|unallow) workdir ;;
+  esac
 fi
 exec 9>/run/fasty-guard-v2.lock
 flock -w 15 9 || die 'Busy.'
@@ -1556,9 +1990,15 @@ check_uplinks(){
 }
 case "$action" in
   trackers)
+    if [[ $2 != off && $2 != on ]]; then
+      if [[ -n ${owner_sha:-} && $(digest "$ctl") != "$owner_sha" ]]; then die 'Controller changed during download.'; fi
+      name_command "$@"
+      exit 0
+    fi
     [[ $self == "$ctl" && $persistent == max && ! -e $tokenfile ]] || die 'Need installed, permanent MAX without trial.'
     # Disabling the optional policy also works after rule drift. Rebuild
     # only our own MAX table, never auto-repair unrelated state.
+    if [[ $2 == off && ( -e $root/auto || -e $fg_unit_dir/$timer ) ]]; then auto_stop; fi
     if [[ $2 == off && $tls_mode == on ]]; then
       systemctl is-active --quiet "$unit" || die 'Service inactive.'
       systemctl is-enabled --quiet "$unit" || die 'Autostart disabled.'
@@ -1616,6 +2056,12 @@ verdict=drop
 [[ $mode != observe ]] || verdict='return'
 synverdict='return'
 [[ $mode != strong ]] || synverdict=drop
+if [[ $mode == max && $tls_mode == on ]] && ! load_names; then
+  if [[ $action == load ]]; then
+    echo 'Invalid cached names. Keeping base MAX, TLS disabled. Check doctor.' >&2
+    tls_mode=off
+  else die 'Invalid tracker cache. Check /etc/fasty-guard/names.'; fi
+fi
 tmp=$(mktemp /run/fasty-guard.XXXXXXXX)
 build > "$tmp"
 nft -c -f "$tmp"
@@ -1659,6 +2105,9 @@ else
   fi
   clear_trial
   if [[ $action == trackers ]]; then verify max; fi
-  if [[ $mode != max && $persistent == max ]]; then rm -f -- "$root/tls"; fi
+  if [[ $mode != max && $persistent == max ]]; then
+    rm -f -- "$root/tls"
+    if [[ -e $root/auto || -e $fg_unit_dir/$timer ]]; then auto_stop; fi
+  fi
   echo "Active: $mode. New counters."
 fi

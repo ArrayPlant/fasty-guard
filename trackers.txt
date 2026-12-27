@@ -1,0 +1,12 @@
+fasty-trackers-v1
+open.ftorrent.com
+tracker.7471.top
+tracker.aburaya.live
+tracker.foreverpirates.co
+tracker.gcrenwp.top
+tracker.kuroy.me
+tracker.nekomi.cn
+tracker.pmman.tech
+tracker.zhuqiy.com
+tracker1.520.jp
+end

@@ -26,7 +26,7 @@ class Controller(unittest.TestCase):
         digest = hashlib.sha256(SCRIPT.read_bytes()).hexdigest()
         self.assertEqual((ROOT/'SHA256SUMS').read_text(), digest+'  fasty-guard.sh\n')
         self.assertIn(digest, (ROOT/'README.md').read_text())
-        self.assertEqual(guard('version').strip(), 'Fasty Guard 2.5.0')
+        self.assertEqual(guard('version').strip(), 'Fasty Guard 2.6.0')
 
     def test_render(self):
         rules = guard('render-max', 'ens3')
@@ -70,8 +70,8 @@ class Controller(unittest.TestCase):
         self.assertNotIn('tls_tracker', standard)
         self.assertNotIn('tcp dport 443', standard)
         self.assertEqual(opt_in.count('add counter inet'), 25)
-        self.assertEqual(opt_in.count('counter name tls_tracker drop'), 736)
-        self.assertEqual(opt_in.count('tcp dport 443'), 2)
+        self.assertEqual(opt_in.count('counter name tls_tracker drop'), 1176)
+        self.assertEqual(opt_in.count('tcp dport 443'), 11)
         self.assertNotIn('udp dport 443', opt_in)
         self.assertNotIn('daddr', opt_in)
         self.assertNotIn('saddr', opt_in)
