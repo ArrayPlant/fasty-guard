@@ -38,7 +38,7 @@ done
 "$2/relay"
 nft list counter inet fasty_guard_v2 http_tracker | grep -Eq 'packets [1-9]'
 nft list counter inet fasty_guard_v2 dht_order | grep -Eq 'packets [1-9]'
-for counter in utp_syn_profile peer_extension http_private; do
+for counter in utp_syn_profile peer_extension http_private bt_metadata peer_exchange http_seed; do
   nft list counter inet fasty_guard_v2 "$counter" | grep -Eq 'packets [1-9]'
 done
 echo 'PASS relay'

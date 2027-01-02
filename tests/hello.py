@@ -62,3 +62,13 @@ for v, names in [(12, ('tracker.aburaya.live', 'tracker.aburaya.livf')),
             (out/f'hello-{v}-{24+2*j+k}').write_bytes(msg)
         other = variant(names[0], 72, 32, 'fafa0005' + first[8:])
         (out/f'hello-{v}-{32+j}').write_bytes(other)
+
+    # Real SNI name and a near match at the same extension offset.
+    layouts = ['000b000403000102','000a00080006001d00170018'] + [
+        f'{n:02x}{n:02x}0000' for n in range(10,256,16)]
+    for j, first in enumerate(layouts):
+        for k, host in enumerate(names):
+            msg = variant(host, 40, 32, first)
+            (out/f'hello-{v}-{36+2*j+k}').write_bytes(msg)
+    for j, first in enumerate(['0a1a0000','fafa0001','000b000403000103','000a00080006001d00170019']):
+        (out/f'hello-{v}-{72+j}').write_bytes(variant(names[0],40,32,first))

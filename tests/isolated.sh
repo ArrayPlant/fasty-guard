@@ -14,7 +14,7 @@ python3 tests/hello.py "$d"
 bash fasty-guard.sh selftest
 bash fasty-guard.sh render-max ens3 --tls >"$d/t.nft"
 bash fasty-guard.sh render-max ens3 >"$d/test.nft"
-timeout 120 unshare -n bash -s -- "$(readlink /proc/self/ns/net)" "$d" <<'LAB'
+timeout 300 unshare -n bash -s -- "$(readlink /proc/self/ns/net)" "$d" <<'LAB'
 set -eu
 [[ $(readlink /proc/self/ns/net) != "$1" && -z $(ip route) && -z $(nft list tables) ]] || exit 1
 ip link set lo down
@@ -26,7 +26,7 @@ nft -f "$2/test.nft"
 "$2/flows" 2
 "$2/controls"
 "$2/tls" "$2" 0
-for counter in smtp25 utp_syn_profile peer_extension http_private tcp_split udp_anon; do
+for counter in smtp25 utp_syn_profile peer_extension http_private bt_metadata peer_exchange http_seed tcp_split udp_anon; do
   nft list counter inet fasty_guard_v2 "$counter" | grep -Eq 'packets [1-9]'
 done
 nft delete table inet fasty_guard_v2

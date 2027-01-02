@@ -29,7 +29,7 @@ class History(unittest.TestCase):
 set -euo pipefail
 export LC_ALL=C
 die(){ echo "$*" >&2; exit 1; }
-d=$PWD; self=mock; ctl=mock; fg_unit_dir=$d; VERSION=2.7.0
+d=$PWD; self=mock; ctl=mock; fg_unit_dir=$d; VERSION=2.8.0
 get_value(){ cat "$1" 2>/dev/null || echo '?'; }
 workdir(){ feed_tmp=$d/temp; mkdir -p "$feed_tmp"; }
 systemctl(){
@@ -84,6 +84,24 @@ esac
         self.assertNotIn('utp_syn_candidate', out)
         self.assertIn('2026-07-14 12:00:00', out)
         self.assertIn('2026-07-14 12:30:00', out)
+
+    def test_write_lock(self):
+        # Exercise the actual flock conflict code with only the wait shortened.
+        import fcntl
+        stub = self.d/'mock.sh'
+        text = stub.read_text()
+        self.assertIn('flock -s -E 75 -w 8 9', text)
+        stub.write_text(text.replace('flock -s -E 75 -w 8 9', 'flock -s -E 75 -w 0.1 9'))
+        self.run_h('on')
+        with (self.d/'fasty-guard-v2.lock').open('w') as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            self.assertIn('skipped', self.run_h('sample',shift=60,count=30))
+            self.run_h('on',shift=60,ok=False)
+        self.run_h('sample',shift=120,count=50)
+        self.assertIn('Разрывы 1', self.show())
+        self.assertIn('Нет сравнимых', self.show())
+        self.run_h('sample',shift=180,count=53)
+        self.assertIn('отброшено пакетов 3', self.show())
 
     def test_lifecycle(self):
         self.run_h('sample',ok=False)

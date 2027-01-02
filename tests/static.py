@@ -26,7 +26,7 @@ class Controller(unittest.TestCase):
         digest = hashlib.sha256(SCRIPT.read_bytes()).hexdigest()
         self.assertEqual((ROOT/'SHA256SUMS').read_text(), digest+'  fasty-guard.sh\n')
         self.assertIn(digest, (ROOT/'README.md').read_text())
-        self.assertEqual(guard('version').strip(), 'Fasty Guard 2.7.0')
+        self.assertEqual(guard('version').strip(), 'Fasty Guard 2.8.0')
 
     def test_render(self):
         rules = guard('render-max', 'ens3')
@@ -35,7 +35,7 @@ class Controller(unittest.TestCase):
             self.assertTrue(line.startswith(('create table inet fasty_guard_v2',
                 'add counter inet fasty_guard_v2 ', 'add rule inet fasty_guard_v2 ',
                 'add chain inet fasty_guard_v2 ', 'add set inet fasty_guard_v2 ')), line)
-        self.assertEqual(rules.count('add counter inet'), 29)
+        self.assertEqual(rules.count('add counter inet'), 32)
         self.assertEqual(rules.count('counter name dht_alt drop'), 90)
         self.assertEqual(rules.count('type filter hook output priority 9; policy accept;'), 1)
         self.assertEqual(rules.count('type filter hook forward priority 9; policy accept;'), 1)
@@ -71,19 +71,20 @@ class Controller(unittest.TestCase):
         opt_in = guard('render-max', 'ens3', '--tls')
         self.assertNotIn('tls_tracker', standard)
         self.assertNotIn('tcp dport 443', standard)
-        self.assertEqual(opt_in.count('add counter inet'), 30)
-        self.assertEqual(opt_in.count('counter name tls_tracker drop'), 1184)
+        self.assertEqual(opt_in.count('add counter inet'), 33)
+        self.assertEqual(opt_in.count('counter name tls_tracker drop'), 1200)
         self.assertEqual(opt_in.count('tcp dport 443'), 11)
         self.assertNotIn('udp dport 443', opt_in)
         self.assertNotIn('daddr', opt_in)
         self.assertNotIn('saddr', opt_in)
         self.assertNotIn('hook input', opt_in)
         self.assertEqual(max(map(int, re.findall(r'@th,(\d+),', opt_in)))//8, 255)
-        for key, count in [('utp_ext', 37), ('dht_order', 137),
+        for key, count in [('utp_ext', 37), ('dht_order', 149),
                            ('announce_alt', 4), ('http_query', 66),
                            ('utp_syn_profile', 2), ('tcp_split', 19),
-                           ('peer_extension', 72), ('http_private', 374),
-                           ('udp_anon', 1)]:
+                           ('peer_extension', 120), ('http_private', 374),
+                           ('udp_anon', 6), ('bt_metadata', 144),
+                           ('peer_exchange', 348), ('http_seed', 462)]:
             self.assertEqual(standard.count('counter name '+key+' drop'), count)
         guard('render-max', 'ens3', '--anything', ok=False)
         guard('trackers', 'bad', ok=False)

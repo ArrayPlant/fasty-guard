@@ -31,14 +31,14 @@ static void probe(int family,int port,unsigned char *data,size_t len,int blocked
 }
 int main(int argc,char **argv){
   if(argc!=3)return 2;
-  for(int f=0;f<=1;f++)for(int ver=12;ver<=13;ver++)for(int i=0;i<36;i++){
+  for(int f=0;f<=1;f++)for(int ver=12;ver<=13;ver++)for(int i=0;i<76;i++){
     char name[512];unsigned char buf[8192];
     snprintf(name,sizeof name,"%s/hello-%d-%d",argv[1],ver,i);
     FILE *fd=fopen(name,"rb");if(!fd)return 2;
     size_t n=fread(buf,1,sizeof buf,fd);fclose(fd);
     if(n<80 || n>=sizeof buf)return 2;
     int family=f?AF_INET6:AF_INET;
-    probe(family,443,buf,n,atoi(argv[2]) && (i<8 || (i>=12 && i<18) || (i>=24 && i<32 && i%2==0)));
+    probe(family,443,buf,n,atoi(argv[2]) && (i<8 || (i>=12 && i<18) || (i>=24 && i<32 && i%2==0) || (i>=36 && i<72 && i%2==0)));
     if(i==0) {
       probe(family,8443,buf,n,0);
       buf[5]=2;

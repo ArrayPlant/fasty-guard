@@ -58,6 +58,16 @@ int main(void){
     run_len(1,ext,sizeof ext-1,1);
     run(1,"GET /announce?event=started&info_hash=demo HTTP/1.1\r\n\r\n",1);
     run(1,"GET /announce?event=started&info_news=demo HTTP/1.1\r\n\r\n",0);
+    char metadata[]="\x00\x00\x00\x1b\x14\x03""d8:msg_typei0e5:piecei0ee";
+    run_len(1,metadata,sizeof metadata-1,1);
+    metadata[5]=0;
+    run_len(1,metadata,sizeof metadata-1,0);
+    char pex[]="\x00\x00\x00\x1f\x14\x07""d5:added6:1234567:added.f1:Xe";
+    run_len(1,pex,sizeof pex-1,1);
+    pex[4]=19;
+    run_len(1,pex,sizeof pex-1,0);
+    run(1,"GET /webseed?info_hash=01234567890123456789&piece=0 HTTP/1.1\r\n\r\n",1);
+    run(1,"GET /webseed?info_hash=01234567890123456789&price=0 HTTP/1.1\r\n\r\n",0);
     run(0,"second control",0);
     run(1,"POST /api HTTP/1.1\r\nHost: test.invalid\r\nContent-Length: 0\r\n\r\n",0);
     return 0;

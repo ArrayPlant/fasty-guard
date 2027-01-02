@@ -206,6 +206,99 @@ static void extra_checks(int f, int ismax) {
     }
 }
 
+static void udp28_checks(int f,int ismax) {
+    char p[200]={0};
+    p[2]=33;p[11]=1;p[14]=2;p[16]='A';p[36]='Z';p[97]=40;p[95]=50;p[98]=2;
+    const char *path[]={"/announce","/announce.php","/announce/","/tracker/announce","/bt/announce"};
+    for (int i=0;i<5;i++) {
+        int n=(int)strlen(path[i]);p[99]=(char)n;memcpy(p+100,path[i],n);
+        test(f,SOCK_DGRAM,"BEP41 URLData",p,100+n,ismax);
+        const int indexes[]={2,11,14,16,36,97,98,99,100};
+        for (size_t j=0;j<sizeof indexes/sizeof indexes[0];j++) {
+            int k=indexes[j];char old=p[k];p[k]=0;
+            test(f,SOCK_DGRAM,"invalid URLData",p,100+n,0);
+            p[k]=old;
+        }
+        test(f,SOCK_DGRAM,"truncated URLData",p,99+n,0);
+        p[83]=7;test(f,SOCK_DGRAM,"invalid URLData event",p,100+n,0);p[83]=0;
+    }
+    const char *head[]={"d","d2:ip6:123456","d2:ip18:123456789012345678"};
+    const char *fields[]={"5:nodes26:12345678901234567890123456","6:nodes638:12345678901234567890123456789012345678","6:valuesl6:123456e","6:valuesl18:123456789012345678e"};
+    for (int i=0;i<3;i++)for (int j=0;j<4;j++) {
+        int n=snprintf(p,sizeof p,"%s1:rd2:id20:12345678901234567890%se1:t2:ab1:y1:re",head[i],fields[j]);
+        test(f,SOCK_DGRAM,"compact DHT response",p,n,ismax);
+        int k=(int)strlen(head[i]);p[k+2]='u';
+        test(f,SOCK_DGRAM,"ordinary bencode",p,n,0);
+        p[k+2]='r';p[k+33]='x';test(f,SOCK_DGRAM,"unrelated key",p,n,0);
+    }
+}
+
+/* Synthetic extension messages on both original TCP and uTP DATA. */
+static void peer28(int f,int ismax,const char *label,const char *msg,int id){
+    for(int u=0;u<=1;u++){
+        char packet[512]={1};
+        int start=u?20:0,type=u?SOCK_DGRAM:SOCK_STREAM;
+        size_t len=strlen(msg);
+        uint32_t size=htonl(len+2);
+        memcpy(packet+start,&size,4);
+        packet[start+4]=20;packet[start+5]=(char)id;
+        memcpy(packet+start+6,msg,len);
+        test(f,type,label,packet,start+6+len,ismax);
+        int fields[]={1,4,5,6,9};
+        for(size_t j=0;j<sizeof fields/sizeof fields[0];j++){
+            int k=start+fields[j];char save=packet[k];
+            packet[k]=fields[j]==5?!id:(save^1);
+            test(f,type,"other peer framing",packet,start+6+len,0);
+            packet[k]=save;
+        }
+    }
+}
+static void peer28_checks(int f,int ismax){
+    char msg[512];
+    const char *pieces[]={"0","19","479","1234"};
+    for(int i=0;i<4;i++){
+        for(int method=0;method<3;method++){
+            snprintf(msg,sizeof msg,"d8:msg_typei%de5:piecei%se%s",method,pieces[i],
+                     method==1?"10:total_sizei999999eeexample":"e");
+            peer28(f,ismax,"BEP9",msg,i+1);
+            *strstr(msg,"piece")='x';
+            peer28(f,0,"other bencode",msg,2);
+        }
+    }
+    peer28(f,ismax,"extended handshake","d1:ei0e1:md6:ut_pexi1eee",0);
+    peer28(f,ismax,"extended handshake","d1:ei1e1:md11:ut_metadatai2eee",0);
+    peer28(f,0,"metadata type","d8:msg_typei3e5:piecei0ee",1);
+    peer28(f,0,"invalid index","d8:msg_typei2e5:pieceiXee",1);
+    for(int flavor=0;flavor<3;flavor++){
+        int stride=flavor?18:6;
+        for(int n=1;n<=(flavor?7:24);n++){
+            if(!flavor && n>12 && n%4)continue;
+            int k=snprintf(msg,sizeof msg,"%s%d:%0*d%s%d:%0*de",
+                flavor==0?"d5:added":flavor==1?"d6:added6":"d5:added0:7:added.f0:6:added6",
+                stride*n,stride*n,0,flavor?"8:added6.f":"7:added.f",n,n,0);
+            if(k<1 || k>=(int)sizeof msg) exit(3);
+            peer28(f,ismax,"BEP11",msg,7);
+            msg[k-n-2]='x';
+            test(f,SOCK_STREAM,"PEX without framing",msg,k,0);
+            peer28(f,0,"bad PEX flags",msg,7);
+        }
+    }
+    for(int i=0;i<2;i++){
+        for(int n=20;n<=60;n+=2){
+            char hash[61];int escaped=(n-20)/2;
+            for(int j=0;j<escaped;j++)memcpy(hash+j*3,"%20",3);
+            memset(hash+escaped*3,'a',20-escaped);hash[n]=0;
+            int k=snprintf(msg,sizeof msg,"GET /%s?info_hash=%s&piece=2&ranges=0-99 HTTP/1.1\r\n\r\n",
+                         i?"webseed":"seed.php",hash);
+            test(f,SOCK_STREAM,"BEP17",msg,k,ismax);
+            strstr(msg,"&piece=")[7]='?';
+            test(f,SOCK_STREAM,"bad piece",msg,k,0);
+            strstr(msg,"&piece=")[7]='2';msg[5]='x';
+            test(f,SOCK_STREAM,"unrelated endpoint",msg,k,0);
+        }
+    }
+}
+
 int main(int argc,char **argv){
  if(argc!=3)return 2;
  int drop=atoi(argv[1]); int ismax=atoi(argv[2]);
@@ -216,6 +309,8 @@ int main(int argc,char **argv){
   int f=i?AF_INET6:AF_INET;
   split_checks(f,ismax);
   extra_checks(f,ismax);
+  udp28_checks(f,ismax);
+  peer28_checks(f,ismax);
   test(f,SOCK_DGRAM,"DHT",udp,sizeof udp-1,drop);
   test(f,SOCK_DGRAM,"UDP tracker",tr,sizeof tr-1,drop);
   test(f,SOCK_STREAM,"peer handshake",h,sizeof h,drop);
