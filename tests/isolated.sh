@@ -26,6 +26,9 @@ nft -f "$2/test.nft"
 "$2/flows" 2
 "$2/controls"
 "$2/tls" "$2" 0
+for counter in smtp25 utp_syn_profile peer_extension http_private tcp_split udp_anon; do
+  nft list counter inet fasty_guard_v2 "$counter" | grep -Eq 'packets [1-9]'
+done
 nft delete table inet fasty_guard_v2
 nft -c -f "$2/t.nft"
 nft -f "$2/t.nft"

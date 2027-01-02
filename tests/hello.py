@@ -54,3 +54,11 @@ for v, names in [(12, ('tracker.aburaya.live', 'tracker.aburaya.livf')),
         msg = variant(names[j//6], [2, 14, 26, 42, 64, 72][j%6], (j%2)*32,
                       ['', '00170000', '002b0003020304', 'ff01000100'][j%4])
         (out/f'hello-{v}-{j+12}').write_bytes(msg)
+
+    for j, first in enumerate(['002b00050403040303', '000500050100000000',
+                               'ff0100010000170000', '00170000ff01000100']):
+        for k, host in enumerate(names):
+            msg = variant(host, 72, 32, first)
+            (out/f'hello-{v}-{24+2*j+k}').write_bytes(msg)
+        other = variant(names[0], 72, 32, 'fafa0005' + first[8:])
+        (out/f'hello-{v}-{32+j}').write_bytes(other)

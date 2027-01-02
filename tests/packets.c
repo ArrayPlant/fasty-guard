@@ -1,3 +1,5 @@
+#include <sys/time.h>
+#include <netinet/tcp.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <errno.h>
@@ -26,13 +28,184 @@ void test(int fam,int type,const char *label,const char *data,size_t len,int blo
  int n=send(c,data,len,0);
  if(n<0 && errno!=EPERM){perror("send");exit(2);}
  struct pollfd p={.fd=r,.events=POLLIN};int result=poll(&p,1,n<0?0:30);ok(result);
- if (type==SOCK_DGRAM && blocked && n>=0) {bad++;printf("FAIL accepted UDP %s\n",label);}
  int got= result>0 && (p.revents&POLLIN);
- if(got==blocked){bad++;printf("FAIL %s v%d got=%d block=%d\n",label,fam==AF_INET?4:6,got,blocked);}
+ if(got==blocked || (type==SOCK_DGRAM && blocked && n>=0)){
+   bad++;
+   printf("FAIL %s v%d got=%d block=%d send=%d\n",label,fam==AF_INET?4:6,got,blocked,n);
+ }
  total++;
  if(r!=srv)close(r);
  close(srv);close(c);
 }
+
+/* Loopback only. Read the complete first write before sending the second.
+   A successful TCP send alone does not imply delivery through netfilter. */
+static int split_connect(int family, int listener, const struct sockaddr *addr,
+                         socklen_t len, int *receiver) {
+    const int one = 1;
+    const struct timeval limit = {.tv_sec = 2};
+    int fd = socket(family, SOCK_STREAM, 0);
+    ok(fd);
+    ok(setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &limit, sizeof limit));
+    ok(setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one));
+    ok(connect(fd, addr, len));
+    *receiver = accept(listener, NULL, NULL);
+    ok(*receiver);
+    ok(setsockopt(*receiver, SOL_SOCKET, SO_RCVTIMEO, &limit, sizeof limit));
+    return fd;
+}
+
+static int split_exchange(int client, int receiver, const char *data,
+                          size_t len, int expect_drop) {
+    char copy[68];
+    ssize_t n = send(client, data, len, MSG_NOSIGNAL);
+    if (n < 0 && errno != EPERM) { perror("split send"); exit(2); }
+    if (n != (ssize_t)len && !(n < 0 && expect_drop)) return 0;
+    if (expect_drop) {
+        struct pollfd p = {.fd = receiver, .events = POLLIN};
+        int ready = poll(&p, 1, 80);
+        ok(ready);
+        return ready == 0;
+    }
+    n = recv(receiver, copy, len, MSG_WAITALL);
+    return n == (ssize_t)len && !memcmp(copy, data, len);
+}
+
+static void split_checks(int family, int ismax) {
+    struct sockaddr_storage ss = {0};
+    struct sockaddr *addr = (void *)&ss;
+    socklen_t len;
+    if (family == AF_INET) {
+        struct sockaddr_in *v4 = (void *)&ss;
+        v4->sin_family = family;
+        v4->sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        len = sizeof *v4;
+    } else {
+        struct sockaddr_in6 *v6 = (void *)&ss;
+        v6->sin6_family = family;
+        v6->sin6_addr = in6addr_loopback;
+        len = sizeof *v6;
+    }
+    const struct timeval limit = {.tv_sec = 2};
+    int listener = socket(family, SOCK_STREAM, 0);
+    ok(listener);
+    ok(setsockopt(listener, SOL_SOCKET, SO_RCVTIMEO, &limit, sizeof limit));
+    ok(bind(listener, addr, len));
+    ok(getsockname(listener, addr, &len));
+    ok(listen(listener, 4));
+    enum { EXACT, BAD_PREFIX, BAD_SUFFIX, OTHER_FLOW };
+    const char *labels[] = {"exact", "mutated prefix", "mutated suffix", "other flow"};
+    for (int k = 1; k < 20; ++k) {
+        for (int variant = EXACT; variant <= OTHER_FLOW; ++variant) {
+            char msg[68] = "\x13" "BitTorrent protocol";
+            msg[25] = 0x10;
+            msg[27] = 0x05;
+            memset(msg + 28, 'h', 20);
+            memset(msg + 48, 'p', 20);
+            if (variant == BAD_PREFIX) msg[k-1] ^= 1;
+            if (variant == BAD_SUFFIX) msg[k] ^= 1;
+            int rx, other_rx = -1, other = -1;
+            int tx = split_connect(family, listener, addr, len, &rx);
+            int first = split_exchange(tx, rx, msg, k, 0);
+            /* Keep the marked flow open. Only the source port changes. */
+            if (variant == OTHER_FLOW)
+                other = split_connect(family, listener, addr, len, &other_rx);
+            int drop = ismax && variant == EXACT;
+            int second = first && split_exchange(other < 0 ? tx : other,
+                other < 0 ? rx : other_rx, msg + k, sizeof msg - k, drop);
+            if (!second) {
+                ++bad;
+                printf("FAIL split v%d k=%d %s prefix_ok=%d expected_drop=%d\n",
+                       family == AF_INET ? 4 : 6, k, labels[variant], first, drop);
+            }
+            ++total;
+            if (other >= 0) { close(other_rx); close(other); }
+            close(rx);
+            close(tx);
+        }
+    }
+    if (ismax && family == AF_INET) {
+        /* Confirmed split must survive TCP retry at ~6.3 s. A lone prefix
+           on another flow should be forgotten after the initial window. */
+        char msg[68] = "\x13" "BitTorrent protocol";
+        int rx1, rx2;
+        int tx1 = split_connect(family, listener, addr, len, &rx1);
+        int tx2 = split_connect(family, listener, addr, len, &rx2);
+        int valid = split_exchange(tx1,rx1,msg,10,0) &&
+                    split_exchange(tx2,rx2,msg,10,0) &&
+                    split_exchange(tx1,rx1,msg+10,sizeof msg-10,1);
+        struct pollfd poller = {.fd=rx1, .events=POLLIN};
+        int quiet = poll(&poller, 1, 8500) == 0;
+        int expired = split_exchange(tx2,rx2,msg+10,sizeof msg-10,0);
+        if (!valid || !quiet || !expired) {
+            printf("FAIL retry valid=%d quiet=%d expired=%d\n",valid,quiet,expired);
+            ++bad;
+        }
+        ++total;
+        close(rx1);close(rx2);close(tx1);close(tx2);
+    }
+    close(listener);
+}
+
+/* Negative controls mutate just one discriminating field, on both families. */
+static void extra_checks(int f, int ismax) {
+    unsigned char syn[20]={0x41,0,0x55,0x11,1,1,1,1,0,0,0,0,0,0,0,0,25,77,0,0};
+    for(int k=0;k<2;k++){
+        syn[13]=k?0x10:0;
+        test(f,SOCK_DGRAM,"uTP client SYN",(char*)syn,20,ismax);
+        const int indexes[]={0,1,8,11,14,18,19};
+        for(size_t i=0;i<sizeof indexes/sizeof indexes[0];i++){
+            int idx=indexes[i];syn[idx]^=1;
+            test(f,SOCK_DGRAM,"near SYN",(char*)syn,20,0);
+            syn[idx]^=1;
+        }
+        test(f,SOCK_DGRAM,"short SYN",(char*)syn,19,0);
+        unsigned char stamp[4];memcpy(stamp,syn+4,4);memset(syn+4,0,4);
+        test(f,SOCK_DGRAM,"no clock",(char*)syn,20,0);
+        memcpy(syn+4,stamp,4);
+    }
+    const char *attrs[]={"d12:complete_agoi1e1:mdee","d1:md11:ut_metadatai2eee",
+        "d1:md6:ut_pexi1e11:ut_metadatai3eee","d1:md11:lt_donthavei4eee",
+        "d1:md11:upload_onlyi3eee","d1:md12:ut_holepunchi4eee"};
+    for(int i=0;i<6;i++)for(int u=0;u<2;u++){
+        char packet[200]={1};
+        int off=u?20:0, type=u?SOCK_DGRAM:SOCK_STREAM;
+        size_t msg=strlen(attrs[i]);
+        memset(packet+off,0,6);packet[off+3]=(char)(msg+2);packet[off+4]=20;
+        memcpy(packet+off+6,attrs[i],msg);
+        test(f,type,"BEP10",packet,off+6+msg,ismax);
+        packet[off+5]=1;
+        test(f,type,"BEP10 other ID",packet,off+6+msg,0);
+        packet[off+5]=0;packet[off+12]^=1;
+        test(f,type,"not a BEP10 key",packet,off+6+msg,0);
+    }
+    char a[98]={0};
+    a[2]=33;a[11]=1;a[14]=2;a[16]='A';a[36]='Z';a[97]=40;memset(a+92,255,4);
+    test(f,SOCK_DGRAM,"anonymous announce",a,sizeof a,ismax);
+    const int indexes[]={2,11,14,16,36,56,64,72,80,84,92,97};
+    for(size_t i=0;i<sizeof indexes/sizeof indexes[0];i++){
+        const int idx=indexes[i]; char old=a[idx]; a[idx]=old?0:1;
+        char label[64];snprintf(label,sizeof label,"announce near miss index=%d",idx);
+        test(f,SOCK_DGRAM,label,a,sizeof a,0);a[idx]=old;
+    }
+    const int sizes[]={16,20,24,32,40,64};
+    const char *paths[]={"announce","scrape","announce.php","scrape.php","tracker/announce"};
+    const char *opts[]={"compact=1","compact=0","no_peer_id=1","event=started"};
+    for(int p=0;p<5;p++)for(int i=0;i<10;i++){
+        char req[200];
+        if(i<6) {
+            if(p==4)continue;
+            snprintf(req,sizeof req,"GET /%0*d/%s?info_hash=demo HTTP/1.1\r\n\r\n",sizes[i],1,paths[p]);
+        } else {
+            if(p==1||p==3)continue;
+            snprintf(req,sizeof req,"GET /%s?%s&info_hash=demo HTTP/1.1\r\n\r\n",paths[p],opts[i-6]);
+        }
+        test(f,SOCK_STREAM,"private tracker",req,strlen(req),ismax);
+        *strstr(req,"info_hash")='z';
+        test(f,SOCK_STREAM,"ordinary GET",req,strlen(req),0);
+    }
+}
+
 int main(int argc,char **argv){
  if(argc!=3)return 2;
  int drop=atoi(argv[1]); int ismax=atoi(argv[2]);
@@ -41,6 +214,8 @@ int main(int argc,char **argv){
  char h[68]="\x13" "BitTorrent protocol";
  for(int i=0;i<2;i++){
   int f=i?AF_INET6:AF_INET;
+  split_checks(f,ismax);
+  extra_checks(f,ismax);
   test(f,SOCK_DGRAM,"DHT",udp,sizeof udp-1,drop);
   test(f,SOCK_DGRAM,"UDP tracker",tr,sizeof tr-1,drop);
   test(f,SOCK_STREAM,"peer handshake",h,sizeof h,drop);

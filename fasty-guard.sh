@@ -1,5 +1,5 @@
 #!/bin/bash
-# Fasty Guard 2.6.0 | Standalone Linux egress firewall for dedicated exit hosts.
+# Fasty Guard 2.7.0 | Standalone Linux egress firewall for dedicated exit hosts.
 # Run: sudo bash fasty-guard.sh setup   (new install starts in observe)
 # Explicit permanent activation: sudo bash fasty-guard.sh setup-plus (no trial, includes outbound TCP/25).
 # Opt-in MAX: sudo bash fasty-guard.sh setup-max (also docker0 and br-* to selected uplinks).
@@ -14,7 +14,7 @@ unit=fasty-guard.service
 unitfile=/etc/systemd/system/$unit
 tab=fasty_guard_v2
 tokenfile=/run/fasty-guard-v2.trial
-VERSION=2.6.0
+VERSION=2.7.0
 action=${1:-status}
 # Optional read-only check from a trusted SSH client. No discovery, no enrollment.
 # Place before Linux-specific initialization so macOS /bin/bash can use it too.
@@ -42,11 +42,11 @@ if [[ $action == fleet ]]; then
     level=${BASH_REMATCH[1]}; saved_mode=${BASH_REMATCH[2]}
     count=${BASH_REMATCH[3]}; version=${BASH_REMATCH[5]}
     case "$level/$saved_mode/$count/$tls_state" in
-      MAX/max/24/off|MAX/max/25/on|PLUS/plus/11/off|PLUS/plus/11/legacy|MAX/max/20/legacy|MAX/max/16/legacy) ;;
+      MAX/max/29/off|MAX/max/30/on|MAX/max/24/off|MAX/max/25/on|PLUS/plus/11/off|PLUS/plus/11/legacy|MAX/max/20/legacy|MAX/max/16/legacy) ;;
       *) return 1 ;;
     esac
     case "$profile" in
-      current|tls|auto) [[ $version == "$VERSION" && $level == MAX && $tls_state != legacy &&
+      current|tls|auto) [[ $version == "$VERSION" && $level == MAX && ( $count/$tls_state == 29/off || $count/$tls_state == 30/on ) &&
                        ( $profile == current || $tls_state == on ) ]] ;;
       max) [[ $level == MAX ]] ;;
       plus) [[ $level == PLUS ]] ;;
@@ -95,6 +95,7 @@ inventory(){
   fi
 }
 # Interactive control and read-only reports. No terminal libraries required.
+v260=d2dc6af254672eec109db48d1e9aac5c9b51efd2eeff7da0ea43a584cd487d06
 v250=6c84014843ca83b75a632b9affdf9b5f52ad0701e5670ce21124db599a820938
 v240=a8f12545f2cc389844cd58f60eb5321a99e18a9d107935e28ef161c5e86e36c3
 v230=aaadb189edcc8a1438bee73d133d765132b07bf1b09e8413a1df10acdc97c3b3
@@ -107,7 +108,7 @@ baseline=5f9d7925392c206bba5825e3ccf2979ae5fb77cc8cf3747ffa6c909325c0404a
 self=$(readlink -f -- "$0")
 base_names=(tcp_handshake utp_data dht_query udp_tracker http_tracker smtp25 utp_syn_candidate)
 extra_names=(udp_announce utp_sack http_extra utp_flow)
-max_names=(smtp25_forward utp_syn_strict dht_alt bt_search http_path untracked_bt announce_id http_alias http_key dht_order utp_ext announce_alt http_query)
+max_names=(smtp25_forward utp_syn_strict dht_alt bt_search http_path untracked_bt announce_id http_alias http_key dht_order utp_ext announce_alt http_query utp_syn_profile peer_extension tcp_split http_private udp_anon)
 names=("${base_names[@]}")
 is_drop(){
   case "$active:$1" in
@@ -117,7 +118,7 @@ is_drop(){
     *) return 0 ;;
   esac
 }
-titles=('TCP handshake' 'µTP data' 'DHT' 'UDP tracker' 'HTTP tracker' 'SMTP / 25' 'µTP SYN ?' 'UDP announce' 'uTP SACK+' 'HTTP extra' 'uTP flow' 'SMTP / FWD' 'uTP SYN strict' 'DHT extra' 'BT search' 'HTTP path' 'BT untracked' 'Announce ID' 'HTTP alias' 'HTTP key' 'DHT order' 'uTP extended' 'Announce alt' 'HTTP query' 'Tracker TLS')
+titles=('TCP handshake' 'µTP data' 'DHT' 'UDP tracker' 'HTTP tracker' 'SMTP / 25' 'µTP SYN ?' 'UDP announce' 'uTP SACK+' 'HTTP extra' 'uTP flow' 'SMTP / FWD' 'uTP SYN strict' 'DHT extra' 'BT search' 'HTTP path' 'BT untracked' 'Announce ID' 'HTTP alias' 'HTTP key' 'DHT order' 'uTP extended' 'Announce alt' 'HTTP query' 'uTP SYN client' 'BT extension' 'TCP split' 'HTTP private' 'UDP anonymous' 'Tracker TLS')
 C='' G='' R='' D='' W='' Y='' Z=''
 if [[ -t 1 && ${TERM:-dumb} != dumb && ! -v NO_COLOR ]]; then
   C=$'\e[1;36m'; G=$'\e[1;32m'; R=$'\e[1;31m'; D=$'\e[90m'
@@ -156,9 +157,12 @@ howto(){
  sudo fasty-guard verify [max|tls|auto|plus] проверка фильтра и автозапуска
  sudo fasty-guard setup-plus      постоянный PLUS без пробы, весь VPS и TCP/25
  sudo fasty-guard status          режим и накопленные счётчики
+ sudo fasty-guard history on|off|status   локальные счётчики за 72 часа
+ sudo fasty-guard history show YYYY-MM-DDTHH:MM:SSZ   сверка за ±15 минут UTC
+ sudo fasty-guard history purge   удалить сохранённые снимки при выключенном таймере
  sudo fasty-guard monitor [1-60]  мониторинг, интервал в секундах
  sudo fasty-guard selftest        локальный тест MAX в отдельной сети без выхода в интернет
- sudo fasty-guard rollback-max    вернуть предыдущий MAX 2.3.0, 2.4.0 или 2.5.0
+ sudo fasty-guard rollback-max    вернуть предыдущий MAX 2.3.0–2.6.0
  fasty-guard xray-rules TAG [BLOCK]  вывести JSON для одного входа, без применения
  fasty-guard render-max DEVICE    только вывести проект таблицы для одного интерфейса
  sudo fasty-guard rollback        вернуть программу 2.1 после обновления в BLOCK
@@ -204,7 +208,7 @@ readstate(){
   while read -r name p b; do
     case "$name" in
       mode) active=$p ;;
-      tcp_handshake|utp_data|dht_query|udp_tracker|http_tracker|smtp25|utp_syn_candidate|udp_announce|utp_sack|http_extra|utp_flow|smtp25_forward|utp_syn_strict|dht_alt|bt_search|http_path|untracked_bt|announce_id|http_alias|http_key|dht_order|utp_ext|announce_alt|http_query|tls_tracker)
+      tcp_handshake|utp_data|dht_query|udp_tracker|http_tracker|smtp25|utp_syn_candidate|udp_announce|utp_sack|http_extra|utp_flow|smtp25_forward|utp_syn_strict|dht_alt|bt_search|http_path|untracked_bt|announce_id|http_alias|http_key|dht_order|utp_ext|announce_alt|http_query|utp_syn_profile|peer_extension|tcp_split|http_private|udp_anon|tls_tracker)
         [[ $p =~ ^[0-9]+$ && $b =~ ^[0-9]+$ ]] || return 1
         pkts[$name]=$p; octets[$name]=$b ;;
     esac
@@ -504,6 +508,7 @@ menu(){
     fi
     printf ' %s8%s MAX   %sV%s Проверка защиты   %sT%s Самотест MAX\n' "$C" "$Z" "$C" "$Z" "$C" "$Z"
     printf ' S Домены TLS   U Автообновление   I Проверить список\n'
+    printf ' J История UTC  B Вкл/выкл историю\n'
     printf ' %s›%s ' "$C" "$Z"
     read -rsn1 k || return 0
     printf '\n\e[?25h'
@@ -512,6 +517,13 @@ menu(){
       1) (monitor 2) || :; printf '\e[?1049h\e[?25l'; continue ;;
       r|R) "$ctl" risks || : ;;
       d|D) "$ctl" doctor || : ;;
+      j|J) "$ctl" history status || : ;;
+      b|B)
+        label=on
+        if history_owned "$hist_timer"; then label=off; fi
+        if prompt "Локальные снимки счётчиков раз в минуту за 72 ч → $label?" "$label"; then
+          "$ctl" history "$label" || echo 'Проверьте журнал.'
+        fi ;;
       t|T) "$ctl" selftest || echo "!! Ошибка самотеста MAX" ;;
       v|V) "$ctl" verify || : ;;
       i|I) "$ctl" trackers preview || : ;;
@@ -623,7 +635,9 @@ max_rules(){
           hits["utp_syn_strict"]==1 && hits["dht_alt"]==90 && hits["bt_search"]==1 && hits["http_path"]==22 &&
           hits["untracked_bt"]==16 && hits["announce_id"]==1 && hits["http_alias"]==99 && hits["http_key"]==44 &&
           hits["dht_order"]==137 && hits["utp_ext"]==37 && hits["announce_alt"]==4 &&
-          hits["http_query"]==66 && hits["tls_tracker"]==tls_hits)
+          hits["http_query"]==66 && hits["tls_tracker"]==tls_hits &&
+          hits["utp_syn_profile"]==2 && hits["peer_extension"]==72 &&
+          hits["tcp_split"]==19 && hits["http_private"]==374 && hits["udp_anon"]==1)
       ok=ok && out && fwd && wire && bridge && docker && br && (marker=="" || found)
       n=split(ports,devs," ")
       for (i=1;i<=n;i++) if (!route[devs[i],"mode_max"] || !route[devs[i],"docker_egress"]) ok=0
@@ -739,8 +753,8 @@ switch_max(){
 migrate_max(){
   local bk=$root/max-230
   if [[ $current == "$v240" ]]; then bk=$root/max-240; fi
-  if [[ $current == "$v250" ]]; then
-    bk=$root/max-250
+  if [[ $current == "$v250" || $current == "$v260" ]]; then
+    if [[ $current == "$v260" ]]; then bk=$root/max-260; else bk=$root/max-250; fi
     "$ctl" verify max
   else
     legacy_max_ok "$current" || die 'Previous MAX is not healthy. Check service, uplinks and rules before upgrading.'
@@ -760,13 +774,17 @@ rollback_max(){
   local bk=$root/max-230 target=$v230
   if [[ -e $root/max-240 ]]; then bk=$root/max-240; target=$v240; fi
   if [[ -e $root/max-250 ]]; then bk=$root/max-250; target=$v250; fi
+  if [[ -e $root/max-260 ]]; then bk=$root/max-260; target=$v260; fi
   [[ $self == "$ctl" && -f $bk && ! -L $bk && $(digest "$bk") == "$target" ]] || die 'No verified MAX backup.'
-  [[ ! -e $root/tls ]] || die 'Run fasty-guard trackers off before legacy rollback.'
-  [[ ! -e $root/auto ]] || die 'Disable tracker auto refresh before rollback.'
+  if [[ $target != "$v260" ]]; then
+    [[ ! -e $root/tls ]] || die 'Run fasty-guard trackers off before legacy rollback.'
+    [[ ! -e $root/auto ]] || die 'Disable tracker auto refresh before rollback.'
+  fi
   "$BASH" "$bk" check
+  history_stop
   switch_max "$ctl" "$bk" "$(digest "$ctl")" "$target"
   rm -f "$bk"
-  remove_lists
+  if [[ $target != "$v260" ]]; then remove_lists; fi
 }
 
 
@@ -787,10 +805,10 @@ deploy(){
     new=$(digest "$self")
     if [[ $current == "$new" ]]; then
       echo "Уже установлена версия $VERSION. Правила не изменены."
-    elif [[ $current == "$baseline" || $current == "$stable" || $current == "$v220" || $current == "$v221" || $current == "$v230" || $current == "$v240" || $current == "$v250" ]]; then
+    elif [[ $current == "$baseline" || $current == "$stable" || $current == "$v220" || $current == "$v221" || $current == "$v230" || $current == "$v240" || $current == "$v250" || $current == "$v260" ]]; then
       [[ ! -e $tokenfile || $action == setup-plus || $action == setup-max ]] || die 'Wait for trial to finish.'
       if [[ ! -f $unitfile ]] || ! grep -Fqx "ExecStart=$ctl load" "$unitfile"; then die 'Unexpected service file.'; fi
-      if [[ ( $current == "$v230" || $current == "$v240" || $current == "$v250" ) && $(get_value "$root/mode") == max ]]; then
+      if [[ ( $current == "$v230" || $current == "$v240" || $current == "$v250" || $current == "$v260" ) && $(get_value "$root/mode") == max ]]; then
         [[ $action == setup-max ]] || die 'For an installed legacy MAX run the new file with setup-max.'
         "$BASH" "$self" selftest
         "$BASH" "$self" check
@@ -801,7 +819,7 @@ deploy(){
       "$BASH" "$self" doctor
       exec 9>/run/fasty-guard-v2.lock
       flock -w 10 9 || die 'Busy.'
-      if [[ ( $current == "$v230" || $current == "$v240" || $current == "$v250" ) && $(get_value "$root/mode") == max ]]; then die 'State changed. Retry.'; fi
+      if [[ ( $current == "$v230" || $current == "$v240" || $current == "$v250" || $current == "$v260" ) && $(get_value "$root/mode") == max ]]; then die 'State changed. Retry.'; fi
       [[ ( ! -e $tokenfile || $action == setup-plus || $action == setup-max ) && $(digest "$ctl") == "$current" ]] || die 'State changed. Retry later.'
       tmp=$(mktemp /usr/local/sbin/.fasty-guard.XXXXXXXX)
       install -m 0750 "$self" "$tmp"
@@ -833,9 +851,10 @@ revert_controller(){
   flock -n 8 || die 'Busy.'
   exec 9>/run/fasty-guard-v2.lock
   flock -w 10 9 || die 'Busy.'
-  [[ ! -e $root/max-230 && ! -e $root/max-240 && ! -e $root/max-250 && ! -e $root/tls && ! -e $root/auto ]] || die "Use rollback-max for a MAX backup."
+  [[ ! -e $root/max-230 && ! -e $root/max-240 && ! -e $root/max-250 && ! -e $root/max-260 && ! -e $root/tls && ! -e $root/auto ]] || die "Use rollback-max for a MAX backup."
   [[ $self == "$ctl" && -f $root/previous && ! -L $root/previous && $(digest "$root/previous") == "$stable" ]] || die 'Verified 2.1.0 backup not found.'
   if [[ ! -e $tokenfile ]] && readstate && [[ $active == block && $saved == block ]]; then :; else die 'First run sudo fasty-guard block.'; fi
+  history_stop
   tmp=$(mktemp /usr/local/sbin/.fasty-guard.XXXXXXXX)
   install -m 0750 "$root/previous" "$tmp"
   [[ $(digest "$tmp") == "$stable" ]] || die 'Copy failed.'
@@ -882,6 +901,97 @@ hexstr(){
     hex+=$c
   done
 }
+# Two-piece peer greeting. Only a short segment of the exact prefix length
+# can arm a set. No payload, addresses or marks are stored, only ct IDs.
+split_sets(){
+  local i
+  echo "add set inet $tab bt_pending { typeof ct id; flags dynamic,timeout; timeout 6s; size 2048; }"
+  for i in {1..19}; do
+    echo "add set inet $tab cut_$i { typeof ct id; flags dynamic,timeout; timeout 6s; size 512; }"
+    # Extend only a confirmed match past TCP retransmission backoff. Each
+    # retry still needs the exact suffix, never a drop by ct id alone.
+    chain "confirmed_$i"
+    rule "confirmed_$i" "update @cut_$i { ct id timeout 3m } update @bt_pending { ct id timeout 3m }"
+    rule "confirmed_$i" 'counter name tcp_split drop'
+  done
+}
+split_tcp(){
+  local w=$1 pos=$((32*$1)) len=$((4*$1)) cut before after mark hex match full
+  hexstr $'\x13BitTorrent protocol'
+  full=$hex
+  chain "start_$w"
+  chain "tail_$w"
+  rule "tcp_$w" "@th,$pos,8 0x13 goto start_$w"
+  rule "tcp_$w" "@th,$pos,8 >= 0x20 @th,$pos,8 <= 0x74 ct id @bt_pending jump tail_$w"
+  rule "start_$w" "$(handshake "$pos") counter name tcp_handshake drop"
+  rule "start_$w" "ip length > $((len+39)) return"
+  rule "start_$w" "ip6 length > $((len+19)) return"
+  for cut in {1..19}; do
+    literal "$pos" "${full:0:cut*2}"; before=$match
+    literal "$pos" "${full:cut*2}"; after=$match
+    # Short suffixes must also carry four normal zero reserved bytes.
+    if ((cut>12)); then after+=" @th,$((pos+(20-cut)*8)),32 0"; fi
+    mark="add @cut_$cut { ct id } add @bt_pending { ct id } return"
+    rule "start_$w" "ip hdrlength 5 ip length $((20+len+cut)) $before $mark"
+    rule "start_$w" "ip6 nexthdr tcp ip6 length $((len+cut)) $before $mark"
+    rule "tail_$w" "ct id @cut_$cut $after goto confirmed_$cut"
+  done
+}
+# BEP 10 length, extended message, handshake ID and specific bencoded key.
+peer_extension(){
+  local dst=$1 pos=$2 name=$3 prefix hex match
+  chain "$name"
+  rule "$dst" "@th,$pos,16 0 @th,$((pos+16)),16 >= 22 @th,$((pos+32)),32 0x14006431 jump $name"
+  for prefix in d12:complete_agoi d1:md11:ut_metadatai d1:md6:ut_pexi d1:md11:lt_donthavei d1:md11:upload_onlyi d1:md12:ut_holepunchi; do
+    hexstr "$prefix"; literal "$((pos+48))" "$hex"
+    rule "$name" "$match counter name peer_extension drop"
+  done
+}
+# Reached only from GET. Require a tracker endpoint AND query parameter.
+private_paths(){
+  local pos=$1 dst=$2 width path hex match
+  for path in announce scrape announce.php scrape.php; do
+    hexstr "/$path?info_hash="
+    for width in 16 20 24 32 40 64; do
+      if ((width==32)) && [[ $path != *.php ]]; then continue; fi
+      literal "$((pos+40+width*8))" "$hex"
+      rule "$dst" "@th,$((pos+32)),8 0x2f $match counter name http_private drop"
+    done
+  done
+  for path in announce announce.php tracker/announce; do
+    for width in 'compact=1' 'compact=0' 'no_peer_id=1' 'event=started'; do
+      hexstr "GET /$path?$width&info_hash="; literal "$pos" "$hex"
+      rule "$dst" "$match counter name http_private drop"
+    done
+  done
+}
+# Framed UDP data and SYN variants. Keep unconstrained SYNs observation-only.
+peer_udp(){
+  chain utp_open
+  rule udp_scan 'udp length 28 ct direction original udp dport != 53 udp dport != 5353 @th,64,16 0x4100 @th,96,32 != 0 @th,128,32 0 @th,208,16 0 jump utp_open'
+  rule utp_open '@th,160,32 != 0 @th,192,16 1 counter name utp_syn_strict drop'
+  # libtorrent and libutp can randomize seq_nr, unlike the BEP 29 example.
+  rule utp_open '@th,160,32 0 @th,192,16 != 0 counter name utp_syn_profile drop'
+  rule utp_open '@th,160,32 1048576 @th,192,16 != 0 counter name utp_syn_profile drop'
+  chain utp_extension
+  rule udp_scan 'udp length >= 54 @th,64,16 0x0100 @th,224,16 0 jump utp_extension'
+  peer_extension utp_extension 224 utp_ext_keys
+}
+# BEP 15 fixed-size announce without a recognizable ASCII peer ID.
+# Require default num_want, no IP override, nonempty IDs and port, three
+# bounded transfer counters and valid event. Never use a tracker port alone.
+anonymous_announce(){
+  chain announce_fields
+  rule udp_scan 'udp length 106 @th,128,32 1 @th,704,32 <= 3 @th,736,32 0 @th,800,32 0xffffffff @th,832,16 != 0 jump announce_fields'
+  # nft 1.0.2 folds adjacent != comparisons into a single inequality.
+  # Check each required nonzero field independently.
+  rule announce_fields '@th,64,64 0 return'
+  rule announce_fields '@th,160,32 0 return'
+  rule announce_fields '@th,192,64 0 return'
+  rule announce_fields '@th,352,64 0 return'
+  rule announce_fields '@th,512,16 0 @th,576,16 0 @th,640,16 0 counter name udp_anon drop'
+}
+
 krpc_rules(){
   local method prefix key match hex len idx start
   # Only entered from UDP with d1: at offset zero. Transaction IDs are opaque.
@@ -1098,11 +1208,11 @@ builtin_names=(open.ftorrent.com tracker.7471.top tracker.aburaya.live tracker.f
 tracker_names=("${builtin_names[@]}")
 tls_mode=off
 # Transport-relative byte offsets, including SNI after a recognized first
-# extension. The last literal starts at most at byte 221+32 (uint8 on 5.15).
+# extension. The last literal starts at most at byte 223+32 (uint8 on 5.15).
 sni_offsets(){
   local i
   for ((i=72;i<=218;i+=2)); do echo "$i"; done
-  for ((i=77;i<=221;i+=2)); do echo "$i"; done
+  for ((i=77;i<=223;i+=2)); do echo "$i"; done
 }
 mapfile -t sni_positions < <(sni_offsets)
 list_id(){
@@ -1134,17 +1244,21 @@ sni_rules(){
   done
 }
 tls_rules(){
-  local w pos sl n off idx at
+  local w pos sl n off idx at first
   echo "add counter inet $tab tls_tracker"
   sni_rules
   # Only branch to a name comparison at a validated extension boundary.
-  # Exact empty extended_master_secret, renegotiation_info, or TLS 1.3 only.
+  # Exact known extension layouts only. No raw search for names elsewhere.
   for ((at=72;at<=214;at+=2)); do
     off=$((at*8))
     chain "ext_$at"
     rule "ext_$at" "@th,$((off-32)),16 != 0x0100 return"
     rule "ext_$at" "@th,$((off-16)),16 < 37 return"
     rule "ext_$at" "@th,$off,16 0 goto sni_$at"
+    # Match the two-extension forms before their single-extension prefixes.
+    for first in 002b00050403040303 000500050100000000 ff0100010000170000 00170000ff01000100; do
+      rule "ext_$at" "@th,$((off-16)),16 >= 46 @th,$off,72 0x$first goto sni_$((at+9))"
+    done
     rule "ext_$at" "@th,$((off-16)),16 >= 41 @th,$off,32 0x00170000 goto sni_$((at+4))"
     rule "ext_$at" "@th,$((off-16)),16 >= 42 @th,$off,40 0xff01000100 goto sni_$((at+5))"
     rule "ext_$at" "@th,$((off-16)),16 >= 44 @th,$off,56 0x002b0003020304 goto sni_$((at+7))"
@@ -1518,6 +1632,169 @@ remove_lists(){
     rm -f -- "$root/$f" "$root/$f.new"
   done
 }
+# Optional hourly files of one-minute packet totals. No packet data or flow identifiers.
+hist_dir=/var/lib/fasty-guard-history-v2
+hist_gen=/run/fasty-guard-v2.generation
+hist_service=fasty-guard-history.service
+hist_timer=fasty-guard-history.timer
+history_generation(){
+  # Called under the rule lock. History failures must never undo a firewall update.
+  if ! cat /proc/sys/kernel/random/uuid >"$hist_gen"; then
+    rm -f -- "$hist_gen" || :
+    echo 'History generation unavailable.' >&2
+  fi
+}
+history_owned(){
+  [[ -f $fg_unit_dir/$1 && ! -L $fg_unit_dir/$1 && $(head -1 "$fg_unit_dir/$1") == '# Fasty Guard v2 aggregate history' ]]
+}
+history_safe(){
+  [[ -d $hist_dir && ! -L $hist_dir && $(stat -c '%u:%a' "$hist_dir") == 0:700 ]]
+}
+history_stop(){
+  # The caller holds the install lock. Only touch units installed by this helper.
+  if ! history_owned "$hist_service" && ! history_owned "$hist_timer"; then return 0; fi
+  local f
+  for f in "$hist_timer" "$hist_service"; do
+    [[ ! -e $fg_unit_dir/$f && ! -L $fg_unit_dir/$f ]] || history_owned "$f" || die "Foreign unit: $f"
+  done
+  if history_owned "$hist_timer"; then systemctl disable --now "$hist_timer"; fi
+  if history_owned "$hist_service"; then systemctl stop "$hist_service"; fi
+  rm -f "$fg_unit_dir/$hist_timer" "$fg_unit_dir/$hist_service"
+  systemctl daemon-reload
+}
+history_sample(){
+  local g k row f h bucket last
+  exec 6>/run/fasty-guard-history.lock
+  flock -w 2 6 || die 'History is busy.'
+  exec 9>/run/fasty-guard-v2.lock
+  flock -s -w 8 9 || die 'Rule change in progress.'
+  history_safe || die 'Check aggregate history directory.'
+  if [[ ${1:-} == start && ! -e $hist_gen ]]; then history_generation; fi
+  g=$(get_value "$hist_gen")
+  [[ $g =~ ^[0-9a-f-]{36}$ ]] || die 'Unknown rule generation.'
+  readstate || die 'History cannot sample current rules.'
+  bucket=$((now/3600))
+  f=$hist_dir/$bucket.tsv
+  [[ ! -L $f && ( ! -e $f || -f $f ) ]] || die 'Invalid history file.'
+  if [[ -s $f ]]; then
+    last=$(tail -1 "$f"); last=${last%% *}
+    if [[ $last =~ ^[1-9][0-9]{9}$ ]] && ((last/60>=now/60)); then return 0; fi
+  fi
+  row="$now $g $VERSION $active $live_tls $dropped"
+  for k in "${names[@]}"; do row+=" $k=${pkts[$k]}"; done
+  printf '%s\n' "$row" >>"$f"
+  for f in "$hist_dir"/[0-9]*.tsv; do
+    h=${f##*/}; h=${h%.tsv}
+    if [[ $h =~ ^[1-9][0-9]{5,6}$ ]] && ((h<bucket-72)); then rm -f -- "$f"; fi
+  done
+}
+history_show(){
+  local t future=0
+  if [[ -n ${1:-} ]]; then
+    [[ $1 =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]] || die 'Use UTC YYYY-MM-DDTHH:MM:SSZ'
+    t=$(date -u -d "$1" +%s) || die 'Invalid UTC timestamp.'
+    future=900
+  else t=$(date +%s); fi
+  if ! history_safe || ! compgen -G "$hist_dir/[0-9]*.tsv" >/dev/null; then echo 'Нет снимков.'; return 0; fi
+  TZ=UTC awk -v t="$t" -v future="$future" '
+    function utc(x){return strftime("%Y-%m-%d %H:%M:%S",x)}
+    $1>=t-900 && $1<=t+future && NF>=7 {
+      key=$2 FS $3 FS $4 FS $5
+      reset=(key!=old || $6+0<drop || NF!=fields)
+      for(i=7;i<=NF;i++){
+        split($i,a,"="); if((a[1]!=name[i]) || (a[2]+0<prev[i])) reset=1
+        name[i]=a[1]; delta[i]=a[2]-prev[i]; prev[i]=a[2]+0
+      }
+      if(!n++) first=$1
+      else if($1<=last || $1-last>90) gaps++
+      else if(reset) resets++
+      else {
+        dt+=$1-last; dropped+=$6-drop
+        for(i=7;i<=NF;i++) if(delta[i]>0) totals[name[i]]+=delta[i]
+      }
+      old=key; last=$1; fields=NF; drop=$6+0; modes[$3"/"$4"/tls="$5]=1
+    }
+    END{
+      print "UTC",utc(t-900),"—",utc(t+future)
+      if(!n){print "Нет снимков в этом окне."; exit}
+      print "Снимки",n,utc(first),"—",utc(last)
+      for(m in modes) print "Режим",m
+      print "Разрывы",gaps+0,"· смены правил или сбросы",resets+0
+      if(!dt){print "Нет сравнимых интервалов."; exit}
+      print "Учтено секунд",dt,"· отброшено пакетов",dropped+0
+      for(k in totals) print k,totals[k]
+    }' "$hist_dir"/[0-9]*.tsv
+}
+history_command(){
+  local f
+  [[ $self == "$ctl" ]] || die 'Use the installed fasty-guard command.'
+  case "${1:-status}/$#" in
+    status/0|status/1)
+      if history_owned "$hist_timer" && systemctl is-active --quiet "$hist_timer" && systemctl is-enabled --quiet "$hist_timer"; then echo 'History timer ON'; else echo 'History timer OFF'; fi
+      history_show; return ;;
+    show/1|show/2) history_show "${2:-}"; return ;;
+    sample/1)
+      if ! history_owned "$hist_service" || ! history_owned "$hist_timer"; then die 'History is off.'; fi
+      history_sample; return ;;
+    on/1|off/1|purge/1) exec 8>/run/fasty-guard-v2.install.lock; flock -n 8 || die 'Busy.' ;;
+    *) die 'Usage: history on|off|status|show [YYYY-MM-DDTHH:MM:SSZ]|purge' ;;
+  esac
+  if [[ $1 == off ]]; then history_stop; echo 'History OFF. Existing samples retained.'; return; fi
+  if [[ $1 == purge ]]; then
+    history_safe || die 'Missing or unsafe history directory.'
+    if history_owned "$hist_timer" || history_owned "$hist_service"; then die 'Run history off first.'; fi
+    for f in "$hist_dir"/[0-9]*.tsv; do
+      if [[ ${f##*/} =~ ^[1-9][0-9]{5,6}\.tsv$ ]]; then rm -f -- "$f"; fi
+    done
+    return
+  fi
+  for f in "$hist_service" "$hist_timer"; do
+    if ! history_owned "$f"; then
+      [[ ! -e $fg_unit_dir/$f && ! -L $fg_unit_dir/$f && $(systemctl show -p LoadState --value "$f") == not-found ]] || die "Conflicting unit $f."
+    fi
+  done
+  if [[ ! -e $hist_dir ]]; then mkdir -m 700 "$hist_dir"; fi
+  history_safe || die 'Check aggregate history directory.'
+  workdir
+  cat >"$feed_tmp/$hist_service" <<'SERVICE'
+# Fasty Guard v2 aggregate history
+[Unit]
+Description=Sample Fasty Guard packet counters
+After=fasty-guard.service
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/fasty-guard history sample
+TimeoutStartSec=20
+NoNewPrivileges=yes
+ProtectSystem=full
+ProtectHome=yes
+UMask=0077
+SERVICE
+  cat >"$feed_tmp/$hist_timer" <<'TIMER'
+# Fasty Guard v2 aggregate history
+[Unit]
+Description=Fasty Guard aggregate history
+[Timer]
+OnActiveSec=60s
+OnUnitActiveSec=60s
+AccuracySec=2s
+[Install]
+WantedBy=timers.target
+TIMER
+  history_sample start
+  exec 9>&- 6>&-
+  for f in "$hist_service" "$hist_timer"; do
+    install -m 0644 "$feed_tmp/$f" "$fg_unit_dir/$f.new"
+    mv -fT "$fg_unit_dir/$f.new" "$fg_unit_dir/$f"
+  done
+  systemctl daemon-reload
+  if ! systemctl enable --now "$hist_timer" || ! systemctl is-active --quiet "$hist_timer"; then
+    history_stop
+    die 'Cannot enable history. Guard rules unchanged.'
+  fi
+  echo 'History ON · UTC · 60s · ~72h'
+}
+
 build(){
   local dev w pos rest pre slot next extra='' dht=udp_scan
   case "$mode" in audit) extra='return' ;; plus|max) extra=drop ;; esac
@@ -1592,8 +1869,9 @@ build(){
     rule dht_check 'goto krpc'
     krpc_rules
     ordered_dht
+    split_sets
     # Narrow BEP 29 v1 SYN. Other SYN candidates remain observation-only.
-    rule udp_scan "udp length 28 ct direction original udp dport != 53 udp dport != 5353 @th,64,16 0x4100 @th,96,32 != 0 @th,128,32 0 @th,160,32 != 0 @th,192,32 0x00010000 counter name utp_syn_strict drop"
+    peer_udp
   fi
   # BEP 29: DATA v1, no extension or a single 4/8 byte SACK. Require full BEP 3 prefix.
   rule udp_scan "udp length >= 48 @th,64,16 0x0100 $(handshake 224) counter name utp_data $verdict"
@@ -1635,6 +1913,7 @@ build(){
     done
     extended_utp
     alternate_ids
+    anonymous_announce
     # A nonmatching SACK can still carry opaque data in an observed uTP flow.
     rule sack_check "udp length >= 54 ct status seen-reply @th,128,32 != 0 @th,208,16 != 0 @th,232,8 >= 4 @th,232,8 & 3 == 0 goto follow_data"
     rule udp_scan 'ct state untracked return'
@@ -1668,7 +1947,8 @@ build(){
     chain "tcp_$w"
     rule tcp_scan "tcp doff $w goto tcp_$w"
     if [[ $mode == max ]]; then
-      rule "tcp_$w" "@th,$pos,8 0x13 $(handshake "$pos") counter name tcp_handshake drop"
+      split_tcp "$w"
+      peer_extension "tcp_$w" "$pos" "ext_msg_$w"
     else
       rule "tcp_$w" "$(handshake "$pos") counter name tcp_handshake $verdict"
     fi
@@ -1695,6 +1975,7 @@ build(){
     if [[ $mode == max ]]; then
       http_rules "$pos" "$dst"
       other_queries "$pos" "$dst"
+      private_paths "$pos" "$dst"
       # GET /<32 bytes>/announce or scrape. Do not retain the path or its token.
       rule "$dst" "@th,$((pos+32)),8 0x2f @th,$((pos+296)),128 0x2f616e6e6f756e63653f696e666f5f68 @th,$((pos+424)),32 0x6173683d counter name http_path drop"
       rule "$dst" "@th,$((pos+32)),8 0x2f @th,$((pos+296)),128 0x2f7363726170653f696e666f5f686173 @th,$((pos+424)),16 0x683d counter name http_path drop"
@@ -1741,16 +2022,23 @@ for port in 40001 40002; do
   printf %s 'd1:q9:get_items1:t2:ab1:ad2:id20:123456789012345678909:info_hash20:12345678901234567890e1:y1:qe' >"/dev/udp/127.0.0.1/$port"
   if printf %s "$dht" 2>/dev/null >"/dev/udp/127.0.0.1/$port"; then echo 'FAIL DHT'; exit 1; fi
   if printf '\x00\x00\x04\x17\x27\x10\x19\x80\x00\x00\x00\x00\x01\x02\x03\x04' 2>/dev/null >"/dev/udp/127.0.0.1/$port"; then echo 'FAIL tracker'; exit 1; fi
+  if printf '\x01\x00%018d\x00\x00\x00\x1a\x14\x00d1:md11:ut_metadatai2eee' 0 2>/dev/null >"/dev/udp/127.0.0.1/$port"; then echo 'FAIL peer extension'; exit 1; fi
   printf 'ordinary datagram' >"/dev/udp/127.0.0.1/$port"
   printf '%s' "x${dht:1}" >"/dev/udp/127.0.0.1/$port"
 done
+if printf '\x41\x00\x55\x11\x01\x02\x03\x04\x00\x00\x00\x00\x00\x00\x00\x00\x19\x4d\x00\x00' 2>/dev/null >/dev/udp/127.0.0.1/40001; then echo 'FAIL SYN zero'; exit 1; fi
+if printf '\x41\x00\x55\x11\x01\x02\x03\x04\x00\x00\x00\x00\x00\x10\x00\x00\x19\x4d\x00\x00' 2>/dev/null >/dev/udp/127.0.0.1/40001; then echo 'FAIL SYN window'; exit 1; fi
+printf '\x41\x00\x55\x11\x01\x02\x03\x04\x00\x00\x00\x00\x00\x00\x00\x00\x19\x4d\x00\x01' >/dev/udp/127.0.0.1/40001
+printf '\x41\x00\x55\x11\x01\x02\x03\x04\x00\x00\x00\x00\x00\x00\x00\x00\x19\x4d\x00\x00' >/dev/udp/127.0.0.1/40002
+nft list counter inet fasty_guard_v2 utp_syn_profile | grep -q 'packets 2 '
+nft list counter inet fasty_guard_v2 peer_extension | grep -q 'packets 2 '
 nft list counter inet fasty_guard_v2 dht_query | grep -q 'packets 1 '
 nft list counter inet fasty_guard_v2 udp_tracker | grep -q 'packets 1 '
 nft list counter inet fasty_guard_v2 untracked_bt | grep -q 'packets 2 '
 nft list counter inet fasty_guard_v2 dht_order | grep -q 'packets 2 '
 nft list counter inet fasty_guard_v2 utp_ext | grep -q 'packets 2 '
-[[ $(nft list chain inet lab passed | grep -c 'packets 3 ') == 2 ]]
-echo 'OK  isolated MAX   tracked + untracked   blocked=8   passed=6'
+[[ $(nft list chain inet lab passed | grep -c 'packets 4 ') == 2 ]]
+echo 'OK  isolated MAX   tracked + untracked   blocked=12   passed=8'
 PROBES
 }
 
@@ -1842,6 +2130,7 @@ case "$action" in
     readstate || die 'Cannot read active Fasty Guard rules. Run sudo fasty-guard doctor.'
     if [[ $action == json ]]; then asjson; else dashboard STATUS; fi
     exit 0 ;;
+  history) shift; history_command "$@"; exit 0 ;;
   risks) risks; exit 0 ;;
   rollback-max) rollback_max; exit 0 ;;
   rollback) revert_controller; exit 0 ;;
@@ -1924,10 +2213,12 @@ fi
 [[ -d $root && -f $root/mode && -f $root/devices && -f $ctl ]] || die 'Not installed. Run sudo bash fasty-guard.sh install'
 if [[ $action == remove ]]; then
   if [[ ! -f $unitfile ]] || ! grep -Fqx "ExecStart=$ctl load" "$unitfile"; then die 'Unexpected service file.'; fi
+  history_stop
   if [[ -e $root/auto ]] || timer_owned "$timer" || timer_owned "$feed_unit"; then auto_stop; fi
   systemctl disable --now "$unit"
   "$ctl" unload
   remove_lists
+  if [[ -f $root/max-260 && ! -L $root/max-260 && $(digest "$root/max-260") == "$v260" ]]; then rm -f "$root/max-260"; fi
   if [[ -f $root/max-250 && ! -L $root/max-250 && $(digest "$root/max-250") == "$v250" ]]; then rm -f "$root/max-250"; fi
   if [[ -f $root/previous && ! -L $root/previous && $(digest "$root/previous") == "$stable" ]]; then rm -f "$root/previous"; fi
   if [[ -f $root/max-230 && ! -L $root/max-230 && $(digest "$root/max-230") == "$v230" ]]; then rm -f "$root/max-230"; fi
@@ -1970,7 +2261,7 @@ clear_trial(){
 if [[ $action == unload ]]; then
   if ((have)); then nft delete table inet "$tab"; fi
   clear_trial
-  rm -f -- "$stamp"
+  rm -f -- "$stamp" "$hist_gen"
   exit 0
 fi
 devices=$(cat "$root/devices")
@@ -2084,6 +2375,7 @@ if ! nft -f "$tmp"; then
   if [[ $action == trial ]]; then clear_trial; fi
   die 'Transaction failed. Check status.'
 fi
+history_generation
 if [[ $mode == max ]]; then
   if [[ $action == trackers ]]; then
     if [[ $tls_mode == on ]]; then mv -fT "$root/tls.new" "$root/tls"; else rm -f -- "$root/tls"; fi

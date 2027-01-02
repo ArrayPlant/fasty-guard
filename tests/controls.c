@@ -50,7 +50,59 @@ static int check(int family) {
     close(sink);close(src);
     return 0;
 }
+/* Check representative ports on isolated loopback. A marker sent in the
+   reply direction must not trip the outgoing TCP handshake rule. */
+static int ports(int family) {
+    struct sockaddr_storage sa={0};
+    socklen_t slen;
+    const int stream_ports[]={25,443,465,587,9999};
+    const int udp_ports[]={53,5353,443};
+    struct timeval limit={.tv_sec=2};
+    const int one=1;
+    const char marker[]="\x13""BitTorrent protocol";
+    char buf[64]={0};
+    for (int i=0;i<8;i++){
+        int stream=i<5, port=stream?stream_ports[i]:udp_ports[i-5];
+        int type=stream?SOCK_STREAM:SOCK_DGRAM;
+        if(family==AF_INET){
+            struct sockaddr_in *v=(void*)&sa;
+            slen=sizeof *v;v->sin_family=family;v->sin_port=htons(port);
+            v->sin_addr.s_addr=htonl(INADDR_LOOPBACK);
+        } else {
+            struct sockaddr_in6 *v=(void*)&sa;
+            slen=sizeof *v;v->sin6_family=family;v->sin6_port=htons(port);
+            v->sin6_addr=in6addr_loopback;
+        }
+        int sink=socket(family,type,0), src=socket(family,type,0);
+        if(sink<0||src<0||setsockopt(sink,SOL_SOCKET,SO_REUSEADDR,&one,sizeof one)<0||
+           setsockopt(src,SOL_SOCKET,SO_SNDTIMEO,&limit,sizeof limit)<0||
+           setsockopt(src,SOL_SOCKET,SO_RCVTIMEO,&limit,sizeof limit)<0||
+           setsockopt(sink,SOL_SOCKET,SO_RCVTIMEO,&limit,sizeof limit)<0||
+           bind(sink,(void*)&sa,slen)<0 || (stream && listen(sink,1)<0))return 1;
+        int connected=connect(src,(void*)&sa,slen);
+        if(port==25){
+            if(connected==0)return 1;
+        }else if(connected!=0){
+            fprintf(stderr,"unexpected connect failure on %d\n",port);
+            return 1;
+        }else if(stream){
+            int peer=accept(sink,NULL,NULL);
+            if(peer<0||send(peer,marker,20,0)!=20||recv(src,buf,20,MSG_WAITALL)!=20||
+               memcmp(buf,marker,20))return 1;
+            close(peer);
+        }else{
+            unsigned char msg[20]={0x41,0,0x55,0x11,1,1,1,1,0,0,0,0,0,0,0,0,25,77,0,0};
+            if(port==443)msg[19]=1;
+            if(send(src,msg,20,0)!=20 || recv(sink,buf,sizeof buf,0)!=20 ||
+               memcmp(msg,buf,20))return 1;
+        }
+        close(sink);close(src);
+    }
+    return 0;
+}
 int main(void){
+    if(ports(AF_INET)||ports(AF_INET6)){fprintf(stderr,"port checks failed\n");return 2;}
+    puts("Ports and TCP reply controls 16/16");
     if(check(AF_INET)||check(AF_INET6))return 1;
     puts("Synthetic UDP controls 20000/20000");
     return 0;
