@@ -1,5 +1,5 @@
 #!/bin/bash
-# Fasty Guard 2.8.0 | Standalone Linux egress firewall for dedicated exit hosts.
+# Fasty Guard 2.8.1 | Standalone Linux egress firewall for dedicated exit hosts.
 # Run: sudo bash fasty-guard.sh setup   (new install starts in observe)
 # Explicit permanent activation: sudo bash fasty-guard.sh setup-plus (no trial, includes outbound TCP/25).
 # Opt-in MAX: sudo bash fasty-guard.sh setup-max (also docker0 and br-* to selected uplinks).
@@ -14,7 +14,7 @@ unit=fasty-guard.service
 unitfile=/etc/systemd/system/$unit
 tab=fasty_guard_v2
 tokenfile=/run/fasty-guard-v2.trial
-VERSION=2.8.0
+VERSION=2.8.1
 action=${1:-status}
 # Optional read-only check from a trusted SSH client. No discovery, no enrollment.
 # Place before Linux-specific initialization so macOS /bin/bash can use it too.
@@ -95,6 +95,7 @@ inventory(){
   fi
 }
 # Interactive control and read-only reports. No terminal libraries required.
+v280=4a1f30b25f1581490f95c008972c779bb57d14af4f0ec75672fe3b07787f5ec1
 v270=2db0eee270cff9f7993f866a2d1d14ea5ea8daba2f97a381e80f9404ce30bdc7
 v260=d2dc6af254672eec109db48d1e9aac5c9b51efd2eeff7da0ea43a584cd487d06
 v250=6c84014843ca83b75a632b9affdf9b5f52ad0701e5670ce21124db599a820938
@@ -166,7 +167,7 @@ howto(){
  sudo fasty-guard history purge   удалить сохранённые снимки при выключенном таймере
  sudo fasty-guard monitor [1-60]  мониторинг, интервал в секундах
  sudo fasty-guard selftest        локальный тест MAX в отдельной сети без выхода в интернет
- sudo fasty-guard rollback-max    вернуть предыдущий MAX 2.3.0–2.7.0
+ sudo fasty-guard rollback-max    вернуть предыдущий MAX 2.3.0–2.8.0
  fasty-guard xray-rules TAG [BLOCK]  вывести JSON для одного входа, без применения
  fasty-guard render-max DEVICE    только вывести проект таблицы для одного интерфейса
  sudo fasty-guard rollback        вернуть программу 2.1 после обновления в BLOCK
@@ -608,8 +609,8 @@ max_hash(){
 }
 max_rules(){
   local marker='' actual tls_hits=0
-  if [[ -e $root/tls ]]; then
-    [[ $(get_value "$root/tls") == on && $live_tls == on ]] || return 1
+  if [[ -e $root/tls || -L $root/tls ]]; then
+    [[ -f $root/tls && ! -L $root/tls && $(get_value "$root/tls") == on && $live_tls == on ]] || return 1
     load_names || return 1
     tls_hits=$((${#tracker_names[@]} * ${#sni_positions[@]}))
   else
@@ -636,12 +637,12 @@ max_rules(){
           hits["smtp25"]==2 && hits["tcp_handshake"]==11 && hits["udp_announce"]==19 &&
           hits["udp_tracker"]==1 && hits["utp_data"]==3 && hits["utp_flow"]==1 &&
           hits["utp_sack"]==30 && !hits["utp_syn_candidate"] && hits["smtp25_forward"]==2 &&
-          hits["utp_syn_strict"]==1 && hits["dht_alt"]==90 && hits["bt_search"]==1 && hits["http_path"]==22 &&
-          hits["untracked_bt"]==16 && hits["announce_id"]==1 && hits["http_alias"]==99 && hits["http_key"]==44 &&
+          hits["utp_syn_strict"]==1 && hits["dht_alt"]==90 && hits["bt_search"]==1 && hits["http_path"]==11 &&
+          hits["untracked_bt"]==16 && hits["announce_id"]==1 && hits["http_alias"]==99 && hits["http_key"]==24 &&
           hits["dht_order"]==149 && hits["utp_ext"]==37 && hits["announce_alt"]==4 &&
-          hits["http_query"]==66 && hits["tls_tracker"]==tls_hits &&
+          hits["http_query"]==26 && hits["tls_tracker"]==tls_hits &&
           hits["utp_syn_profile"]==2 && hits["peer_extension"]==120 &&
-          hits["tcp_split"]==19 && hits["http_private"]==374 && hits["udp_anon"]==6 &&
+          hits["tcp_split"]==19 && hits["http_private"]==198 && hits["udp_anon"]==6 &&
           hits["bt_metadata"]==144 && hits["peer_exchange"]==348 && hits["http_seed"]==462)
       ok=ok && out && fwd && wire && bridge && docker && br && (marker=="" || found)
       n=split(ports,devs," ")
@@ -758,8 +759,8 @@ switch_max(){
 migrate_max(){
   local bk=$root/max-230
   if [[ $current == "$v240" ]]; then bk=$root/max-240; fi
-  if [[ $current == "$v250" || $current == "$v260" || $current == "$v270" ]]; then
-    if [[ $current == "$v270" ]]; then bk=$root/max-270; elif [[ $current == "$v260" ]]; then bk=$root/max-260; else bk=$root/max-250; fi
+  if [[ $current == "$v250" || $current == "$v260" || $current == "$v270" || $current == "$v280" ]]; then
+    if [[ $current == "$v280" ]]; then bk=$root/max-280; elif [[ $current == "$v270" ]]; then bk=$root/max-270; elif [[ $current == "$v260" ]]; then bk=$root/max-260; else bk=$root/max-250; fi
     "$ctl" verify max
   else
     legacy_max_ok "$current" || die 'Previous MAX is not healthy. Check service, uplinks and rules before upgrading.'
@@ -781,17 +782,21 @@ rollback_max(){
   if [[ -e $root/max-250 ]]; then bk=$root/max-250; target=$v250; fi
   if [[ -e $root/max-260 ]]; then bk=$root/max-260; target=$v260; fi
   if [[ -e $root/max-270 ]]; then bk=$root/max-270; target=$v270; fi
+  if [[ -e $root/max-280 ]]; then bk=$root/max-280; target=$v280; fi
   [[ $self == "$ctl" && -f $bk && ! -L $bk && $(digest "$bk") == "$target" ]] || die 'No verified MAX backup.'
-  if [[ $target != "$v260" && $target != "$v270" ]]; then
+  if [[ $target != "$v260" && $target != "$v270" && $target != "$v280" ]]; then
     [[ ! -e $root/tls ]] || die 'Run fasty-guard trackers off before legacy rollback.'
     [[ ! -e $root/auto ]] || die 'Disable tracker auto refresh before rollback.'
   fi
   "$BASH" "$bk" check
-  watchdog_stop
-  if [[ $target != "$v270" ]]; then history_stop; fi
+  # Validate ownership first. Rejected and reverted switches keep the timers.
+  if [[ $target != "$v280" ]]; then watchdog_stop check; fi
+  if [[ $target != "$v270" && $target != "$v280" ]]; then history_stop check; fi
   switch_max "$ctl" "$bk" "$(digest "$ctl")" "$target"
+  if [[ $target != "$v280" ]]; then watchdog_stop; fi
+  if [[ $target != "$v270" && $target != "$v280" ]]; then history_stop; fi
   rm -f "$bk"
-  if [[ $target != "$v260" && $target != "$v270" ]]; then remove_lists; fi
+  if [[ $target != "$v260" && $target != "$v270" && $target != "$v280" ]]; then remove_lists; fi
 }
 
 
@@ -812,10 +817,10 @@ deploy(){
     new=$(digest "$self")
     if [[ $current == "$new" ]]; then
       echo "Уже установлена версия $VERSION. Правила не изменены."
-    elif [[ $current == "$baseline" || $current == "$stable" || $current == "$v220" || $current == "$v221" || $current == "$v230" || $current == "$v240" || $current == "$v250" || $current == "$v260" || $current == "$v270" ]]; then
+    elif [[ $current == "$baseline" || $current == "$stable" || $current == "$v220" || $current == "$v221" || $current == "$v230" || $current == "$v240" || $current == "$v250" || $current == "$v260" || $current == "$v270" || $current == "$v280" ]]; then
       [[ ! -e $tokenfile || $action == setup-plus || $action == setup-max ]] || die 'Wait for trial to finish.'
       if [[ ! -f $unitfile ]] || ! grep -Fqx "ExecStart=$ctl load" "$unitfile"; then die 'Unexpected service file.'; fi
-      if [[ ( $current == "$v230" || $current == "$v240" || $current == "$v250" || $current == "$v260" || $current == "$v270" ) && $(get_value "$root/mode") == max ]]; then
+      if [[ ( $current == "$v230" || $current == "$v240" || $current == "$v250" || $current == "$v260" || $current == "$v270" || $current == "$v280" ) && $(get_value "$root/mode") == max ]]; then
         [[ $action == setup-max ]] || die 'For an installed legacy MAX run the new file with setup-max.'
         "$BASH" "$self" selftest
         "$BASH" "$self" check
@@ -826,7 +831,7 @@ deploy(){
       "$BASH" "$self" doctor
       exec 9>/run/fasty-guard-v2.lock
       flock -w 10 9 || die 'Busy.'
-      if [[ ( $current == "$v230" || $current == "$v240" || $current == "$v250" || $current == "$v260" || $current == "$v270" ) && $(get_value "$root/mode") == max ]]; then die 'State changed. Retry.'; fi
+      if [[ ( $current == "$v230" || $current == "$v240" || $current == "$v250" || $current == "$v260" || $current == "$v270" || $current == "$v280" ) && $(get_value "$root/mode") == max ]]; then die 'State changed. Retry.'; fi
       [[ ( ! -e $tokenfile || $action == setup-plus || $action == setup-max ) && $(digest "$ctl") == "$current" ]] || die 'State changed. Retry later.'
       tmp=$(mktemp /usr/local/sbin/.fasty-guard.XXXXXXXX)
       install -m 0750 "$self" "$tmp"
@@ -858,7 +863,7 @@ revert_controller(){
   flock -n 8 || die 'Busy.'
   exec 9>/run/fasty-guard-v2.lock
   flock -w 10 9 || die 'Busy.'
-  [[ ! -e $root/max-230 && ! -e $root/max-240 && ! -e $root/max-250 && ! -e $root/max-270 && ! -e $root/max-260 && ! -e $root/tls && ! -e $root/auto ]] || die "Use rollback-max for a MAX backup."
+  [[ ! -e $root/max-230 && ! -e $root/max-240 && ! -e $root/max-250 && ! -e $root/max-270 && ! -e $root/max-280 && ! -e $root/max-260 && ! -e $root/tls && ! -e $root/auto ]] || die "Use rollback-max for a MAX backup."
   [[ $self == "$ctl" && -f $root/previous && ! -L $root/previous && $(digest "$root/previous") == "$stable" ]] || die 'Verified 2.1.0 backup not found.'
   if [[ ! -e $tokenfile ]] && readstate && [[ $active == block && $saved == block ]]; then :; else die 'First run sudo fasty-guard block.'; fi
   watchdog_stop
@@ -1021,14 +1026,20 @@ peer_payload(){
 # BEP 17 web seeds. Require a known endpoint, a 20-byte hash encoded in
 # 20..60 characters and a decimal piece number immediately after it.
 webseed_rules(){
-  local pos=$1 dst=$2 path hex match width start off name
+  local pos=$1 dst=$2 path hex match width start off name j
   for path in /webseed /seed.php; do
     hexstr "GET $path?info_hash="; literal "$pos" "$hex"
     start=$((pos+4*${#hex})); name=seed_$start
     chain "$name"
     rule "$dst" "$match goto $name"
+    # Stop at the first delimiter. This branch is reached only for one
+    # of the two literal web seed prefixes. Check each byte at most once.
+    j=0
     hexstr '&piece='
     for ((width=20;width<=60;width+=2)); do
+      for ((;j<width;j++)); do
+        rule "$name" "@th,$((start+j*8)),8 != @fg_token return"
+      done
       off=$((start+width*8)); literal "$off" "$hex"
       rule "$name" "$match @th,$((off+56)),8 >= 0x30 @th,$((off+56)),8 <= 0x39 counter name http_seed drop"
     done
@@ -1050,6 +1061,29 @@ peer_extension(){
   done
 }
 # Reached only from GET. Require a tracker endpoint AND query parameter.
+# Only after both fixed markers match. Every skipped byte must belong to
+# one opaque URI token. Never cross into a header, next query key or URL.
+# Chunk lookups to keep each rule short. goto does not grow the jump stack.
+token_drop(){
+  local src=$1 markers=$2 begin=$3 width=$4 counter=$5 i suffix condition
+  local id="tok_${counter}_${begin}_${width}"
+  if [[ ! -v tokens[$id] ]]; then chain "$id"; fi
+  rule "$src" "$markers goto $id"
+  if [[ -v tokens[$id] ]]; then return; fi
+  tokens[$id]=1
+  condition=''
+  for ((i=0;i<width;i++)); do
+    if ((i>0 && i%12==0)); then
+      suffix="tok_${counter}_${begin}_${width}_$i"
+      chain "$suffix"
+      rule "$id" "$condition goto $suffix"
+      id=$suffix
+      condition=''
+    fi
+    condition+=" @th,$((begin+8*i)),8 @fg_token"
+  done
+  rule "$id" "$condition counter name $counter drop"
+}
 private_paths(){
   local pos=$1 dst=$2 width path hex match
   for path in announce scrape announce.php scrape.php; do
@@ -1057,7 +1091,7 @@ private_paths(){
     for width in 16 20 24 32 40 64; do
       if ((width==32)) && [[ $path != *.php ]]; then continue; fi
       literal "$((pos+40+width*8))" "$hex"
-      rule "$dst" "@th,$((pos+32)),8 0x2f $match counter name http_private drop"
+      token_drop "$dst" "@th,$((pos+32)),8 0x2f $match" "$((pos+40))" "$width" http_private
     done
   done
   for path in announce announce.php tracker/announce; do
@@ -1202,7 +1236,7 @@ http_rules(){
     local start=$match end=$((pos+${#hex}*4+256))
     hexstr '&info_hash='
     literal "$end" "$hex"
-    rule "$chain" "$start $match counter name http_key drop"
+    token_drop "$chain" "$start $match" "$((end-256))" 32 http_key
   done
 }
 
@@ -1298,7 +1332,7 @@ other_queries(){
       literal "$pos" "$hex"; f=$match
       local off=$((pos+${#hex}*4+8*width))
       hexstr '&info_hash='; literal "$off" "$hex"
-      rule "$dst" "$f $match counter name http_query drop"
+      token_drop "$dst" "$f $match" "$((off-width*8))" "$width" http_query
     done
   done
 }
@@ -1531,7 +1565,10 @@ apply_names(){
   mapfile -t tracker_names <"$1"
   old_id=$(list_id "${before[@]}")
   new_id=$(list_id "${tracker_names[@]}")
-  if [[ $old_id == "$new_id" ]]; then echo 'Список не изменился.'; return 0; fi
+  if [[ $old_id == "$new_id" ]]; then
+    if [[ -n ${2:-} ]]; then save_file "$2" "$root/allowed"; fi
+    echo 'Список не изменился.'; return 0
+  fi
   sni_rules "$old_id" >"$d/forward"
   tracker_names=("${before[@]}")
   sni_rules "$new_id" >"$d/reverse"
@@ -1541,6 +1578,7 @@ apply_names(){
   install -m 0600 "$1" "$root/names.new"
   install -m 0600 "$d/old" "$root/previous-names.new"
   install -m 0600 "$stamp" "$d/hash"
+  if [[ -n ${2:-} ]]; then install -m 0600 "$2" "$root/allowed.new"; fi
   # shellcheck disable=SC2317
   restore_names(){
     trap - EXIT INT TERM HUP
@@ -1548,11 +1586,16 @@ apply_names(){
     if [[ $(max_hash) != "$(cat "$feed_tmp/hash")" ]]; then
       nft -f "$feed_tmp/reverse"
     fi
+    if [[ -f $feed_tmp/new_allowed && ! -e $root/allowed.new ]]; then
+      if [[ -s $feed_tmp/allowed ]]; then
+        save_file "$feed_tmp/allowed" "$root/allowed" || echo 'RESTORE FAILED. Check tracker exceptions.' >&2
+      else rm -f "$root/allowed"; fi
+    fi
     if save_file "$feed_tmp/old" "$root/names" && save_file "$feed_tmp/hash" "$stamp" &&
        [[ $(max_hash) == "$(cat "$stamp")" ]]; then
       echo 'Restored previous TLS list.' >&2
     else echo 'RESTORE FAILED. Run fasty-guard verify tls immediately.' >&2; fi
-    rm -f "$root/names.new" "$root/previous-names.new"
+    rm -f "$root/names.new" "$root/previous-names.new" "$root/allowed.new" "$stamp.new"
     cleanup
     exit 1
   }
@@ -1563,6 +1606,8 @@ apply_names(){
   max_hash >"$stamp.new"
   mv -fT "$stamp.new" "$stamp"
   verify tls
+  # Publish the exception only after the new TLS rules have passed verification.
+  if [[ -n ${2:-} ]]; then mv -fT "$root/allowed.new" "$root/allowed"; fi
   mv -fT "$root/previous-names.new" "$root/previous-names"
   trap cleanup EXIT
   trap - INT TERM HUP
@@ -1613,6 +1658,7 @@ auto_stop(){
       timer_owned "$f" || die "Unrecognized unit $f. Check its owner."
     fi
   done
+  if [[ ${1:-} == check ]]; then return 0; fi
   rm -f "$root/auto"
   if [[ -f $fg_unit_dir/$timer ]]; then systemctl disable --now "$timer"; fi
   if [[ -f $fg_unit_dir/$timer || -f $fg_unit_dir/$feed_unit ]]; then
@@ -1680,7 +1726,8 @@ TIMER
 }
 auto_ready(){
   local last now_ts
-  [[ -f $root/auto ]] && timer_owned "$timer" && timer_owned "$feed_unit" &&
+  [[ -f $root/auto && ! -L $root/auto && $(get_value "$root/auto") == on &&
+     -f $root/checked && ! -L $root/checked ]] && timer_owned "$timer" && timer_owned "$feed_unit" &&
     systemctl is-active --quiet "$timer" && systemctl is-enabled --quiet "$timer" || return 1
   last=$(read_epoch "$root/checked")
   now_ts=$(date +%s)
@@ -1707,8 +1754,9 @@ name_command(){
       allowed_file
       comm -23 "$root/previous-names" "$d/allowed" >"$d/next"
       valid_list "$d/next" 16 || die 'Previous list empty after local exceptions.'
-      auto_stop
+      auto_stop check
       apply_names "$d/next"
+      auto_stop
       rm -f "$root/checked"
       echo 'Автообновление выключено. Локальные исключения сохранены.' ;;
     allow|unallow)
@@ -1721,8 +1769,7 @@ name_command(){
         printf '%s\n' "${tracker_names[@]}" >"$d/current"
         comm -23 "$d/current" "$d/new_allowed" >"$d/next"
         valid_list "$d/next" 16 || die 'To disable all tracker names use trackers off.'
-        save_file "$d/new_allowed" "$root/allowed"
-        apply_names "$d/next"
+        apply_names "$d/next" "$d/new_allowed"
         echo "Исключение сохранено · $host"
       else
         comm -23 "$d/allowed" "$d/one" >"$d/new_allowed"
@@ -1765,6 +1812,7 @@ history_stop(){
   for f in "$hist_timer" "$hist_service"; do
     [[ ! -e $fg_unit_dir/$f && ! -L $fg_unit_dir/$f ]] || history_owned "$f" || die "Foreign unit: $f"
   done
+  if [[ ${1:-} == check ]]; then return 0; fi
   if history_owned "$hist_timer"; then systemctl disable --now "$hist_timer"; fi
   if history_owned "$hist_service"; then systemctl stop "$hist_service"; fi
   rm -f "$fg_unit_dir/$hist_timer" "$fg_unit_dir/$hist_service"
@@ -1923,13 +1971,25 @@ watchdog_stop(){
   for f in "$wd_timer" "$wd_service"; do
     { [[ ! -e $fg_unit_dir/$f && ! -L $fg_unit_dir/$f ]] || wd_owned "$f"; } || die "Foreign unit: $f"
   done
+  if [[ ${1:-} == check ]]; then return 0; fi
   if wd_owned "$wd_timer"; then systemctl disable --now "$wd_timer"; fi
   if wd_owned "$wd_service"; then systemctl stop "$wd_service"; fi
   rm -f "$fg_unit_dir/$wd_timer" "$fg_unit_dir/$wd_service"
   systemctl daemon-reload
 }
+wd_policy(){
+  if [[ -e $root/tls || -L $root/tls ]]; then
+    [[ -f $root/tls && ! -L $root/tls && $(get_value "$root/tls") == on ]] || die 'Invalid TLS setting.'
+    load_names || die 'Invalid tracker cache.'
+  fi
+  if [[ -e $root/auto || -L $root/auto ]]; then
+    [[ -f $root/tls && -f $root/auto && ! -L $root/auto && $(get_value "$root/auto") == on ]] || die 'Invalid tracker auto setting.'
+    auto_ready || die 'Check tracker updates.'
+  fi
+}
 wd_verify(){
-  if [[ -e $root/auto || -L $root/auto ]]; then verify auto; else verify max; fi
+  wd_policy
+  if [[ -e $root/auto ]]; then verify auto; else verify max; fi
 }
 wd_preflight(){
   { [[ $self == "$ctl" && -f $unitfile && ! -L $unitfile ]] && grep -Fqx "ExecStart=$ctl load" "$unitfile"; } || die 'Unknown controller or unit.'
@@ -1937,19 +1997,14 @@ wd_preflight(){
   [[ ! -e $tokenfile && ! -L $tokenfile && $(get_value "$root/mode") == max ]] || die 'Need permanent MAX.'
   [[ -s $stamp && ! -L $stamp && $old =~ ^[0-9a-f]{64}$ && $(get_value "$stamp") == "$old" ]] || die 'Missing or changed MAX fingerprint.'
   [[ -n $routes && $routes == "$(get_value "$root/devices")" && $routes == "$(discover)" ]] || die 'Default route changed.'
-  if [[ -e $root/auto || -L $root/auto ]]; then
-    { [[ -e $root/tls && ! -L $root/auto ]] && auto_ready; } || die 'Check tracker updates.'
-  fi
+  wd_policy
 }
 wd_restore(){
   local have=0 mode=max verdict=drop synverdict=return tls_mode=off dev ns sum
   local -a uplinks
   mapfile -t uplinks <<<"$routes"
   for dev in "${uplinks[@]}"; do { safe_device "$dev" && ip link show dev "$dev" >/dev/null; } || die 'Invalid uplink.'; done
-  if [[ -e $root/tls || -L $root/tls ]]; then
-    { [[ ! -L $root/tls && $(get_value "$root/tls") == on ]] && load_names; } || die 'Invalid TLS setting or tracker cache.'
-    tls_mode=on
-  fi
+  if [[ -e $root/tls ]]; then tls_mode=on; fi
   workdir
   build >"$feed_tmp/create.nft"
   awk -v t="$tab" 'NR==1 {if ($0!="create table inet "t) exit 1; next}
@@ -1976,13 +2031,18 @@ LAB
   wd_verify
 }
 wd_run(){
-  local have=0 old routes
+  local have=0 old routes marker
   old=$(get_value "$stamp")
   routes=$(get_value "$root/devices")
   wd_preflight
   inventory
   if ((have)); then
     [[ $(max_hash) == "$old" ]] || die 'MAX rules changed. Existing table left untouched.'
+    { readstate && [[ $active == max ]]; } || die 'MAX counters unavailable.'
+    if [[ -e $root/tls ]]; then
+      marker=$(list_id "${tracker_names[@]}")
+      { [[ $live_tls == on ]] && nft list chain inet "$tab" "$marker" >/dev/null; } || die 'TLS rules differ from tracker cache.'
+    elif [[ $live_tls != off ]]; then die 'Unexpected TLS rules.'; fi
     echo 'OK MAX · service, route and fingerprint verified.'
   elif [[ $1 == repair ]]; then wd_restore
   else die 'Missing MAX table. Watchdog is read-only.'; fi
@@ -2064,6 +2124,7 @@ TIMER
 }
 
 build(){
+  local -A tokens=()
   local dev w pos rest pre slot next extra='' dht=udp_scan
   case "$mode" in audit) extra='return' ;; plus|max) extra=drop ;; esac
   if ((have)); then echo "delete table inet $tab"; fi
@@ -2083,6 +2144,8 @@ build(){
   if [[ $mode == max ]]; then
     for n in "${max_names[@]}"; do echo "add counter inet $tab $n"; done
     echo "add chain inet $tab fasty_forward_v2 { type filter hook forward priority 9; policy accept; }"
+    # RFC 3986 unreserved ASCII plus % for encoded data. No separators.
+    echo "add set inet $tab fg_token { typeof @th,64,8; flags constant,interval; elements = { 0x25, 0x2d-0x2e, 0x30-0x39, 0x41-0x5a, 0x5f, 0x61-0x7a, 0x7e }; }"
     chain docker_egress
     chain routed_max
     chain bridge_wire
@@ -2256,8 +2319,8 @@ build(){
       private_paths "$pos" "$dst"
       webseed_rules "$pos" "$dst"
       # GET /<32 bytes>/announce or scrape. Do not retain the path or its token.
-      rule "$dst" "@th,$((pos+32)),8 0x2f @th,$((pos+296)),128 0x2f616e6e6f756e63653f696e666f5f68 @th,$((pos+424)),32 0x6173683d counter name http_path drop"
-      rule "$dst" "@th,$((pos+32)),8 0x2f @th,$((pos+296)),128 0x2f7363726170653f696e666f5f686173 @th,$((pos+424)),16 0x683d counter name http_path drop"
+      token_drop "$dst" "@th,$((pos+32)),8 0x2f @th,$((pos+296)),128 0x2f616e6e6f756e63653f696e666f5f68 @th,$((pos+424)),32 0x6173683d" "$((pos+40))" 32 http_path
+      token_drop "$dst" "@th,$((pos+32)),8 0x2f @th,$((pos+296)),128 0x2f7363726170653f696e666f5f686173 @th,$((pos+424)),16 0x683d" "$((pos+40))" 32 http_path
     fi
   done
   if [[ $mode == max && $tls_mode == on ]]; then tls_rules; fi
@@ -2499,6 +2562,9 @@ fi
 [[ -d $root && -f $root/mode && -f $root/devices && -f $ctl ]] || die 'Not installed. Run sudo bash fasty-guard.sh install'
 if [[ $action == remove ]]; then
   if [[ ! -f $unitfile ]] || ! grep -Fqx "ExecStart=$ctl load" "$unitfile"; then die 'Unexpected service file.'; fi
+  watchdog_stop check
+  history_stop check
+  if [[ -e $root/auto ]] || timer_owned "$timer" || timer_owned "$feed_unit"; then auto_stop check; fi
   watchdog_stop
   history_stop
   if [[ -e $root/auto ]] || timer_owned "$timer" || timer_owned "$feed_unit"; then auto_stop; fi
@@ -2507,6 +2573,7 @@ if [[ $action == remove ]]; then
   remove_lists
   if [[ -f $root/max-260 && ! -L $root/max-260 && $(digest "$root/max-260") == "$v260" ]]; then rm -f "$root/max-260"; fi
   if [[ -f $root/max-270 && ! -L $root/max-270 && $(digest "$root/max-270") == "$v270" ]]; then rm -f "$root/max-270"; fi
+  if [[ -f $root/max-280 && ! -L $root/max-280 && $(digest "$root/max-280") == "$v280" ]]; then rm -f "$root/max-280"; fi
   if [[ -f $root/max-250 && ! -L $root/max-250 && $(digest "$root/max-250") == "$v250" ]]; then rm -f "$root/max-250"; fi
   if [[ -f $root/previous && ! -L $root/previous && $(digest "$root/previous") == "$stable" ]]; then rm -f "$root/previous"; fi
   if [[ -f $root/max-230 && ! -L $root/max-230 && $(digest "$root/max-230") == "$v230" ]]; then rm -f "$root/max-230"; fi
@@ -2582,7 +2649,8 @@ case "$action" in
     [[ $self == "$ctl" && $persistent == max && ! -e $tokenfile ]] || die 'Need installed, permanent MAX without trial.'
     # Disabling the optional policy also works after rule drift. Rebuild
     # only our own MAX table, never auto-repair unrelated state.
-    if [[ $2 == off && ( -e $root/auto || -e $fg_unit_dir/$timer ) ]]; then auto_stop; fi
+    stop_tracker=0
+    if [[ $2 == off && ( -e $root/auto || -e $fg_unit_dir/$timer ) ]]; then auto_stop check; stop_tracker=1; fi
     if [[ $2 == off && $tls_mode == on ]]; then
       systemctl is-active --quiet "$unit" || die 'Service inactive.'
       systemctl is-enabled --quiet "$unit" || die 'Autostart disabled.'
@@ -2591,7 +2659,10 @@ case "$action" in
     else
       verify max
     fi
-    if [[ $live_tls == "$2" ]]; then echo "TLS already $2. Counters preserved."; exit 0; fi
+    if [[ $live_tls == "$2" ]]; then
+      if ((stop_tracker)); then auto_stop; fi
+      echo "TLS already $2. Counters preserved."; exit 0
+    fi
     tls_mode=$2
     mode=max ;;
   load) mode=$persistent ;;
@@ -2689,7 +2760,10 @@ else
     mv -f "$root/mode.new" "$root/mode"
   fi
   clear_trial
-  if [[ $action == trackers ]]; then verify max; fi
+  if [[ $action == trackers ]]; then
+    verify max
+    if ((stop_tracker)); then auto_stop; fi
+  fi
   if [[ $mode != max && $persistent == max ]]; then
     rm -f -- "$root/tls"
     if [[ -e $root/auto || -e $fg_unit_dir/$timer ]]; then auto_stop; fi

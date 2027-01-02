@@ -26,7 +26,51 @@ class Controller(unittest.TestCase):
         digest = hashlib.sha256(SCRIPT.read_bytes()).hexdigest()
         self.assertEqual((ROOT/'SHA256SUMS').read_text(), digest+'  fasty-guard.sh\n')
         self.assertIn(digest, (ROOT/'README.md').read_text())
-        self.assertEqual(guard('version').strip(), 'Fasty Guard 2.8.0')
+        self.assertEqual(guard('version').strip(), 'Fasty Guard 2.8.1')
+
+    def check_http_boundaries(self, rules):
+        """Derive each gap from wire offsets, independently of generated chain names."""
+        chains = {}
+        for line in rules.splitlines():
+            if line.startswith('add rule '):
+                src, body = line.split(maxsplit=5)[4:]
+                chains.setdefault(src, []).append(body)
+        paths = seeds = 0
+        for src, bodies in chains.items():
+            if not src.startswith('web_'):
+                continue
+            for body in bodies:
+                if not re.search(' goto (tok_|seed_)', body):
+                    continue
+                dest = body.split()[-1]
+                spans = [(int(i), int(i)+int(w))
+                         for i,w in re.findall(r'@th,(\d+),(\d+) 0x', body)]
+                if dest.startswith('seed_'):
+                    checked = []
+                    for row in chains[dest]:
+                        at = int(row.split(',')[1])
+                        if 'http_seed drop' in row:
+                            self.assertEqual(checked, list(range(spans[-1][1], at, 8)), body)
+                            seeds += 1
+                        else:
+                            self.assertEqual(row, f'@th,{at},8 != @fg_token return')
+                            checked.append(at)
+                    continue
+                gaps = [(a[1],b[0]) for a,b in zip(spans, spans[1:]) if a[1] != b[0]]
+                self.assertEqual(len(gaps), 1, body)
+                seen, checked = set(), []
+                while True:
+                    self.assertNotIn(dest, seen)
+                    seen.add(dest)
+                    row, = chains[dest]
+                    checked.extend(int(at) for at in re.findall(r'@th,(\d+),8 @fg_token', row))
+                    if ' goto ' not in row:
+                        self.assertRegex(row, r'counter name http_\w+ drop$')
+                        break
+                    dest = row.split()[-1]
+                self.assertEqual(checked, list(range(*gaps[0], 8)), body)
+                paths += 1
+        self.assertEqual((paths, seeds), (374, 462))
 
     def test_render(self):
         rules = guard('render-max', 'ens3')
@@ -37,6 +81,16 @@ class Controller(unittest.TestCase):
                 'add chain inet fasty_guard_v2 ', 'add set inet fasty_guard_v2 ')), line)
         self.assertEqual(rules.count('add counter inet'), 32)
         self.assertEqual(rules.count('counter name dht_alt drop'), 90)
+        self.assertEqual(rules.count('add set inet fasty_guard_v2 fg_token '), 1)
+        self.check_http_boundaries(rules)
+        self.assertEqual(rules.count('counter name http_key drop'), 24)
+        self.assertEqual(rules.count('counter name http_path drop'), 11)
+        chains = set()
+        for line in rules.splitlines():
+            if line.startswith('add chain '):
+                chains.add(line.split()[4])
+            if ' goto tok_' in line:
+                self.assertIn(line.split()[-1], chains, line)
         self.assertEqual(rules.count('type filter hook output priority 9; policy accept;'), 1)
         self.assertEqual(rules.count('type filter hook forward priority 9; policy accept;'), 1)
         self.assertEqual(rules.count('ct state untracked'), 3)
@@ -80,9 +134,9 @@ class Controller(unittest.TestCase):
         self.assertNotIn('hook input', opt_in)
         self.assertEqual(max(map(int, re.findall(r'@th,(\d+),', opt_in)))//8, 255)
         for key, count in [('utp_ext', 37), ('dht_order', 149),
-                           ('announce_alt', 4), ('http_query', 66),
+                           ('announce_alt', 4), ('http_query', 26),
                            ('utp_syn_profile', 2), ('tcp_split', 19),
-                           ('peer_extension', 120), ('http_private', 374),
+                           ('peer_extension', 120), ('http_private', 198),
                            ('udp_anon', 6), ('bt_metadata', 144),
                            ('peer_exchange', 348), ('http_seed', 462)]:
             self.assertEqual(standard.count('counter name '+key+' drop'), count)

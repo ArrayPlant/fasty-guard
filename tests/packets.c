@@ -299,14 +299,76 @@ static void peer28_checks(int f,int ismax){
     }
 }
 
+/* Each negative keeps the same offset as a tracker marker. It falls inside
+   a different URL field, a header, or a query string. No DNS. */
+static void http_token_checks(int f,int ismax) {
+    const char *headers[]={
+        "GET / HTTP/1.1\r\nHost: example.test\r\nReferer: /scrape?info_hash=demo\r\n\r\n",
+        "GET /home HTTP/1.1\r\nReferer: /scrape?info_hash=demo\r\nHost: example.test\r\n\r\n",
+        "GET / HTTP/1.1\r\nHost: abcd\r\nReferer: /announce?info_hash=demo\r\n\r\n",
+        "GET /search?next=abcd/announce?info_hash=x HTTP/1.1\r\nHost: example.test\r\n\r\n"
+    };
+    const int widths[]={40,24,32,16};
+    for(size_t i=0;i<sizeof headers/sizeof headers[0];i++){
+        const char *p=strstr(headers[i],i<2?"/scrape?":"/announce?");
+        if(!p||p-(headers[i]+5)!=widths[i]){fprintf(stderr,"bad header fixture %zu\n",i);exit(2);}
+        char label[80];snprintf(label,sizeof label,"GET header/redirect %zu",i);
+        test(f,SOCK_STREAM,label,headers[i],strlen(headers[i]),0);
+    }
+    const char token[]="0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    const char *endpoints[]={"announce","scrape","announce.php","scrape.php"};
+    const int lengths[]={16,20,24,32,40,64};
+    char req[256],label[80];
+    for(size_t i=0;i<sizeof lengths/sizeof lengths[0];i++) {
+        int n=lengths[i];
+        const char *path=endpoints[i%4];
+        if(n==32)path="announce"; /* http_path, other sizes use http_private */
+        snprintf(req,sizeof req,"GET /%.*s/%s?info_hash=01234567890123456789 HTTP/1.1\r\nHost: example.test\r\n\r\n",n,token,path);
+        snprintf(label,sizeof label,"GET genuine path n=%d",n);
+        test(f,SOCK_STREAM,label,req,strlen(req),ismax);
+        snprintf(req,sizeof req,"GET /search?next=%.*s/%s?info_hash=01234567890123456789 HTTP/1.1\r\nHost: example.test\r\n\r\n",n-12,token,path);
+        snprintf(label,sizeof label,"GET nested URL n=%d",n);
+        test(f,SOCK_STREAM,label,req,strlen(req),0);
+    }
+    const char *seeds[]={"webseed","seed.php"};
+    for (size_t i=0;i<2;i++){
+        snprintf(req,sizeof req,"GET /%s?info_hash=0123456789012&next=1&piece=2 HTTP/1.1\r\n\r\n",seeds[i]);
+        test(f,SOCK_STREAM,"web seed crossed key",req,strlen(req),0);
+        snprintf(req,sizeof req,"GET /%s?info_hash=xx HTTP/1.1\r\nX-Ref: &piece=2 HTTP/1.1\r\n\r\n",seeds[i]);
+        test(f,SOCK_STREAM,"web seed crossed header",req,strlen(req),0);
+    }
+    const char *fields[]={"passkey","key","peer_id"};
+    const int widths_q[]={32,8,20};
+    for(int k=0;k<3;k++){
+        int n=widths_q[k];
+        snprintf(req,sizeof req,"GET /announce?%s=%.*s&info_hash=01234567890123456789 HTTP/1.1\r\nHost: example.test\r\n\r\n",fields[k],n,token);
+        snprintf(label,sizeof label,"GET genuine %s",fields[k]);
+        test(f,SOCK_STREAM,label,req,strlen(req),ismax);
+        snprintf(req,sizeof req,"GET /announce?%s=%.*s&next=1&info_hash=01234567890123456789 HTTP/1.1\r\nHost: example.test\r\n\r\n",fields[k],n-7,token);
+        snprintf(label,sizeof label,"GET field boundary %s",fields[k]);
+        test(f,SOCK_STREAM,label,req,strlen(req),0);
+        if(n>=20){
+            snprintf(req,sizeof req,"GET /announce?%s=%.*s HTTP/1.1\r\nX-Ref: &info_hash=demo\r\nHost: example.test\r\n\r\n",fields[k],n-18,token);
+            const char *value=strchr(req,'=')+1;
+            const char *p=strstr(req,"&info_hash");
+            if(!p||p-value!=n){fprintf(stderr,"bad field fixture %s\n",fields[k]);exit(2);}
+            snprintf(label,sizeof label,"GET header crossing %s",fields[k]);
+            test(f,SOCK_STREAM,label,req,strlen(req),0);
+        }
+    }
+}
+
 int main(int argc,char **argv){
- if(argc!=3)return 2;
+ int focused=argc==4 && !strcmp(argv[3],"http-only");
+ if(argc!=3 && !focused)return 2;
  int drop=atoi(argv[1]); int ismax=atoi(argv[2]);
  char udp[]="d1:ad2:id20:123456789012345678909:info_hash20:12345678901234567890e1:q9:get_peers1:t2:ab1:y1:qe";
  char tr[]="\x00\x00\x04\x17\x27\x10\x19\x80\x00\x00\x00\x00\x01\x02\x03\x04";
  char h[68]="\x13" "BitTorrent protocol";
  for(int i=0;i<2;i++){
   int f=i?AF_INET6:AF_INET;
+  http_token_checks(f,ismax);
+  if(focused)continue;
   split_checks(f,ismax);
   extra_checks(f,ismax);
   udp28_checks(f,ismax);

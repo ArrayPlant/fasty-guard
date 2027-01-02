@@ -34,5 +34,14 @@ nft -c -f "$2/t.nft"
 nft -f "$2/t.nft"
 "$2/tls" "$2" 1
 nft list counter inet fasty_guard_v2 tls_tracker
+# Repeat the HTTP boundary cases without conntrack. The lab has no uplink.
+nft -f - <<'EOF'
+table inet test_untracked {
+  chain rawout { type filter hook output priority -300; policy accept;
+    meta l4proto tcp notrack
+  }
+}
+EOF
+"$2/packets" 1 1 http-only
 echo 'PASS isolated'
 LAB

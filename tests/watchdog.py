@@ -27,6 +27,9 @@ systemctl(){
   esac
 }
 nft(){
+  if [[ $* == 'list chain inet fasty_guard_v2 fg_names_stub' ]]; then
+    [[ ! -e $d/wrong_marker ]]; return
+  fi
   echo "$*" >>"$d/events"
   [[ $1 == -c || $1 == -f ]] || die 'unexpected nft call'
   if [[ $1 == -f ]]; then touch "$d/live"; fi
@@ -39,7 +42,13 @@ inventory(){ have=0; if [[ -e $d/live ]]; then have=1; fi; }
 max_hash(){ if [[ -e $d/drift ]]; then echo wrong; else cat "$stamp"; fi; }
 ip(){ :; }
 auto_ready(){ [[ ! -e $d/stale ]]; }
-load_names(){ [[ ! -e $d/badnames ]]; }
+load_names(){ tracker_names=(tracker.example.org); [[ ! -e $d/badnames ]]; }
+list_id(){ echo fg_names_stub; }
+readstate(){
+  active=max; live_tls=off
+  if [[ -e $d/live_tls ]]; then live_tls=on; fi
+  [[ -f $d/live ]]
+}
 build(){
   [[ $have == 0 && $mode == max && $verdict == drop && ${uplinks[*]} == ens3 ]] || die 'wrong profile'
   echo 'create table inet fasty_guard_v2'
@@ -103,6 +112,27 @@ with tempfile.TemporaryDirectory() as tmp:
     run('repair',True,True)
     run('on --repair')
     assert 'ON · repair' in run('status')
+    # A healthy fingerprint does not excuse a malformed cached policy.
+    for f in ['auto', 'tls']:
+        put(f, 'invalid')
+        for cmd in ['check','repair','scheduled --repair']:
+            run(cmd,False)
+        delete(f)
+    (d/'tls').symlink_to(d/'absent')
+    run('check',False)
+    run('scheduled --repair',False)
+    delete('tls')
+    put('live_tls')
+    run('scheduled --repair',False)
+    put('tls','on')
+    run('scheduled --repair')
+    for f in ['badnames','wrong_marker']:
+        put(f); run('scheduled --repair',False); delete(f)
+    delete('live_tls')
+    run('scheduled --repair',False)
+    put('auto','off')
+    run('check',False)
+    delete('tls','auto')
     put('drift')
     run('scheduled --repair',False)
     run('repair',False)
@@ -113,7 +143,7 @@ with tempfile.TemporaryDirectory() as tmp:
         before=(d/field).read_text()
         put(field,'changed'); run('repair',False)
         (d/field).write_text(before)
-    put('tls','on'); put('auto')
+    put('tls','on'); put('auto','on')
     for flag in ['stale','badnames']:
         put(flag); run('repair',False); delete(flag)
     run('scheduled --repair',True,True)
